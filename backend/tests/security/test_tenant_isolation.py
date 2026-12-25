@@ -6,15 +6,17 @@ serviços, agenda, produtos, estoque, vendas e finanças) sem alterar os helpers
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import jwt
 import pytest
 from sqlalchemy import func, select
 
 from app.core.security import create_access_token
-from app.models import Pet, Tenant, Tutor, User
+from app.core.time import today_in_timezone
+from app.models import Appointment, Pet, Service, Tenant, Tutor, User
 
 SEED_PASSWORD = "SenhaForte123!"
 
@@ -107,6 +109,95 @@ def _snapshot_tutor_and_pet(
             pet.health_notes,
             pet.is_active,
         ),
+    )
+
+
+def _service_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Banho",
+        "estimated_duration_minutes": 60,
+        "price_small": "45.00",
+        "price_medium": "60.00",
+        "price_large": "80.00",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _create_service_resource(client, headers, **overrides: object) -> dict[str, Any]:
+    response = client.post("/api/v1/services", headers=headers, json=_service_payload(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _appointment_payload(
+    tutor_id: str,
+    pet_id: str,
+    service_id: str,
+    professional_id: str,
+    **overrides: object,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "tutor_id": tutor_id,
+        "pet_id": pet_id,
+        "service_id": service_id,
+        "professional_id": professional_id,
+        "start_at": "2030-05-10T10:00:00-03:00",
+        "notes": "Observações do agendamento",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _create_appointment_resource(
+    client,
+    headers,
+    tutor_id: str,
+    pet_id: str,
+    service_id: str,
+    professional_id: str | uuid.UUID,
+    **overrides: object,
+) -> dict[str, Any]:
+    response = client.post(
+        "/api/v1/appointments",
+        headers=headers,
+        json=_appointment_payload(tutor_id, pet_id, service_id, str(professional_id), **overrides),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _snapshot_service(db_session, service_id: uuid.UUID) -> tuple[Any, ...]:
+    db_session.expire_all()
+    service = db_session.get(Service, service_id)
+    assert service is not None
+    return (
+        service.tenant_id,
+        service.name,
+        service.estimated_duration_minutes,
+        service.price_small,
+        service.price_medium,
+        service.price_large,
+        service.is_active,
+        service.updated_at,
+    )
+
+
+def _snapshot_appointment(db_session, appointment_id: uuid.UUID) -> tuple[Any, ...]:
+    db_session.expire_all()
+    appointment = db_session.get(Appointment, appointment_id)
+    assert appointment is not None
+    return (
+        appointment.tenant_id,
+        appointment.tutor_id,
+        appointment.pet_id,
+        appointment.service_id,
+        appointment.professional_id,
+        appointment.start_at,
+        appointment.duration_minutes,
+        appointment.status,
+        appointment.notes,
+        appointment.updated_at,
     )
 
 
@@ -603,6 +694,583 @@ class TestTutorPetIsolation:
         assert db_session.scalar(select(func.count()).select_from(Pet)) == 2
 
 
+class TestServiceAppointmentIsolation:
+    def test_foreign_tenant_service_and_appointment_ids_return_404_without_changing_data(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        professional_a = auth_headers(seed.users["a_professional"])
+        admin_b = auth_headers(seed.users["b_admin"])
+
+        b_service = _create_service_resource(client, admin_b, name="Serviço Secreto B")
+        b_tutor = _create_tutor_resource(
+            client,
+            admin_b,
+            name="Tutor Secreto B",
+            email="tutor.secreto.b@example.com",
+        )
+        b_pet = _create_pet_resource(client, admin_b, b_tutor["id"], name="Pet Secreto B")
+        b_appointment = _create_appointment_resource(
+            client,
+            admin_b,
+            b_tutor["id"],
+            b_pet["id"],
+            b_service["id"],
+            seed.users["b_professional"].id,
+            start_at="2030-05-10T10:00:00-03:00",
+        )
+
+        a_service = _create_service_resource(client, admin_a, name="Serviço Público A")
+        a_tutor = _create_tutor_resource(
+            client,
+            admin_a,
+            name="Tutor Público A",
+            email="tutor.publico.a@example.com",
+        )
+        a_pet = _create_pet_resource(client, admin_a, a_tutor["id"], name="Pet Público A")
+        a_appointment = _create_appointment_resource(
+            client,
+            admin_a,
+            a_tutor["id"],
+            a_pet["id"],
+            a_service["id"],
+            seed.users["a_professional"].id,
+            start_at="2030-05-10T10:00:00-03:00",
+        )
+
+        b_service_id = uuid.UUID(b_service["id"])
+        b_appointment_id = uuid.UUID(b_appointment["id"])
+        a_service_id = uuid.UUID(a_service["id"])
+        a_appointment_id = uuid.UUID(a_appointment["id"])
+        b_service_before = _snapshot_service(db_session, b_service_id)
+        b_appointment_before = _snapshot_appointment(db_session, b_appointment_id)
+        a_service_before = _snapshot_service(db_session, a_service_id)
+        a_appointment_before = _snapshot_appointment(db_session, a_appointment_id)
+
+        service_operations: list[tuple[dict[str, str], str, str, dict[str, object] | None]] = [
+            (admin_a, "GET", f"/api/v1/services/{b_service['id']}", None),
+            (
+                admin_a,
+                "PATCH",
+                f"/api/v1/services/{b_service['id']}",
+                {"name": "Serviço Invasor", "price_medium": "1.00"},
+            ),
+            (admin_a, "POST", f"/api/v1/services/{b_service['id']}/deactivate", None),
+            (admin_a, "POST", f"/api/v1/services/{b_service['id']}/reactivate", None),
+            (attendant_a, "GET", f"/api/v1/services/{b_service['id']}", None),
+        ]
+        for headers, method, path, payload in service_operations:
+            kwargs: dict[str, Any] = {"headers": headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            assert "Secreto" not in response.text
+            assert b_service["id"] not in response.text
+            _assert_no_internal_details(response)
+
+        appointment_operations: list[tuple[dict[str, str], str, str, dict[str, object] | None]] = [
+            (admin_a, "GET", f"/api/v1/appointments/{b_appointment['id']}", None),
+            (
+                admin_a,
+                "PATCH",
+                f"/api/v1/appointments/{b_appointment['id']}/status",
+                {"status": "em_atendimento"},
+            ),
+            (attendant_a, "GET", f"/api/v1/appointments/{b_appointment['id']}", None),
+            (
+                attendant_a,
+                "PATCH",
+                f"/api/v1/appointments/{b_appointment['id']}/status",
+                {"status": "cancelado"},
+            ),
+            (professional_a, "GET", f"/api/v1/appointments/{b_appointment['id']}", None),
+            (
+                professional_a,
+                "PATCH",
+                f"/api/v1/appointments/{b_appointment['id']}/status",
+                {"status": "em_atendimento"},
+            ),
+        ]
+        for headers, method, path, payload in appointment_operations:
+            kwargs = {"headers": headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            assert "Secreto" not in response.text
+            assert b_appointment["id"] not in response.text
+            assert b_pet["name"] not in response.text
+            assert b_tutor["name"] not in response.text
+            _assert_no_internal_details(response)
+
+        foreign_create_payloads = [
+            _appointment_payload(
+                b_tutor["id"],
+                a_pet["id"],
+                a_service["id"],
+                str(seed.users["a_professional"].id),
+                start_at="2030-05-11T10:00:00-03:00",
+            ),
+            _appointment_payload(
+                a_tutor["id"],
+                b_pet["id"],
+                a_service["id"],
+                str(seed.users["a_professional"].id),
+                start_at="2030-05-11T10:00:00-03:00",
+            ),
+            _appointment_payload(
+                a_tutor["id"],
+                a_pet["id"],
+                b_service["id"],
+                str(seed.users["a_professional"].id),
+                start_at="2030-05-11T10:00:00-03:00",
+            ),
+            _appointment_payload(
+                a_tutor["id"],
+                a_pet["id"],
+                a_service["id"],
+                str(seed.users["b_professional"].id),
+                start_at="2030-05-11T10:00:00-03:00",
+            ),
+        ]
+        for payload in foreign_create_payloads:
+            response = client.post("/api/v1/appointments", headers=attendant_a, json=payload)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            _assert_no_internal_details(response)
+
+        reverse_operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", f"/api/v1/services/{a_service['id']}", None),
+            (
+                "PATCH",
+                f"/api/v1/services/{a_service['id']}",
+                {"name": "Serviço Invasor"},
+            ),
+            ("POST", f"/api/v1/services/{a_service['id']}/deactivate", None),
+            ("POST", f"/api/v1/services/{a_service['id']}/reactivate", None),
+            ("GET", f"/api/v1/appointments/{a_appointment['id']}", None),
+            (
+                "PATCH",
+                f"/api/v1/appointments/{a_appointment['id']}/status",
+                {"status": "cancelado"},
+            ),
+        ]
+        for method, path, payload in reverse_operations:
+            kwargs = {"headers": admin_b}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            assert "Público" not in response.text
+            _assert_no_internal_details(response)
+
+        assert _snapshot_service(db_session, b_service_id) == b_service_before
+        assert _snapshot_service(db_session, a_service_id) == a_service_before
+        assert _snapshot_appointment(db_session, b_appointment_id) == b_appointment_before
+        assert _snapshot_appointment(db_session, a_appointment_id) == a_appointment_before
+        assert db_session.scalar(select(func.count()).select_from(Service)) == 2
+        assert db_session.scalar(select(func.count()).select_from(Appointment)) == 2
+
+    def test_service_and_appointment_listings_and_filters_are_scoped_to_tenant(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        admin_b = auth_headers(seed.users["b_admin"])
+
+        a_active = _create_service_resource(client, admin_a, name="Serviço A Ativo")
+        a_inactive = _create_service_resource(client, admin_a, name="Serviço A Inativo")
+        assert (
+            client.post(
+                f"/api/v1/services/{a_inactive['id']}/deactivate", headers=admin_a
+            ).status_code
+            == 200
+        )
+
+        b_active = _create_service_resource(client, admin_b, name="Serviço B Ativo")
+        b_inactive = _create_service_resource(client, admin_b, name="Serviço B Inativo")
+        assert (
+            client.post(
+                f"/api/v1/services/{b_inactive['id']}/deactivate", headers=admin_b
+            ).status_code
+            == 200
+        )
+
+        a_tutor = _create_tutor_resource(
+            client, admin_a, name="Tutor Lista A", email="tutor.lista.a@example.com"
+        )
+        a_pet = _create_pet_resource(client, admin_a, a_tutor["id"], name="Pet Lista A")
+        b_tutor = _create_tutor_resource(
+            client, admin_b, name="Tutor Lista B", email="tutor.lista.b@example.com"
+        )
+        b_pet = _create_pet_resource(client, admin_b, b_tutor["id"], name="Pet Lista B")
+
+        a_appointment = _create_appointment_resource(
+            client,
+            attendant_a,
+            a_tutor["id"],
+            a_pet["id"],
+            a_active["id"],
+            seed.users["a_professional"].id,
+            start_at="2030-06-15T10:00:00-03:00",
+        )
+        b_appointment = _create_appointment_resource(
+            client,
+            admin_b,
+            b_tutor["id"],
+            b_pet["id"],
+            b_active["id"],
+            seed.users["b_professional"].id,
+            start_at="2030-06-15T10:00:00-03:00",
+        )
+        assert (
+            client.patch(
+                f"/api/v1/appointments/{b_appointment['id']}/status",
+                headers=admin_b,
+                json={"status": "em_atendimento"},
+            ).status_code
+            == 200
+        )
+
+        a_default = client.get("/api/v1/services", headers=admin_a)
+        assert a_default.status_code == 200, a_default.text
+        a_default_body = a_default.json()
+        assert a_default_body["total"] == 1
+        assert [item["id"] for item in a_default_body["items"]] == [a_active["id"]]
+
+        a_full = client.get("/api/v1/services?include_inactive=true", headers=admin_a)
+        assert a_full.status_code == 200, a_full.text
+        a_full_body = a_full.json()
+        assert a_full_body["total"] == 2
+        assert {item["id"] for item in a_full_body["items"]} == {
+            a_active["id"],
+            a_inactive["id"],
+        }
+        for forbidden_id in (b_active["id"], b_inactive["id"]):
+            assert forbidden_id not in a_full.text
+        assert b_active["name"] not in a_full.text
+        assert b_inactive["name"] not in a_full.text
+
+        attendant_default = client.get("/api/v1/services", headers=attendant_a)
+        assert attendant_default.status_code == 200, attendant_default.text
+        assert attendant_default.json()["total"] == 1
+        assert [item["id"] for item in attendant_default.json()["items"]] == [a_active["id"]]
+
+        attendant_inactive = client.get(
+            "/api/v1/services?include_inactive=true", headers=attendant_a
+        )
+        body = _assert_error(attendant_inactive, 403, "FORBIDDEN")
+        assert body["message"] == "Você não tem permissão para esta operação."
+
+        b_full = client.get("/api/v1/services?include_inactive=true", headers=admin_b)
+        assert b_full.status_code == 200, b_full.text
+        b_full_body = b_full.json()
+        assert b_full_body["total"] == 2
+        assert {item["id"] for item in b_full_body["items"]} == {
+            b_active["id"],
+            b_inactive["id"],
+        }
+        assert a_active["id"] not in b_full.text
+        assert a_inactive["id"] not in b_full.text
+
+        a_appointments = client.get(
+            "/api/v1/appointments",
+            headers=attendant_a,
+            params={"date": "2030-06-15"},
+        )
+        assert a_appointments.status_code == 200, a_appointments.text
+        a_appointments_body = a_appointments.json()
+        assert a_appointments_body["total"] == 1
+        assert [item["id"] for item in a_appointments_body["items"]] == [a_appointment["id"]]
+        assert b_appointment["id"] not in a_appointments.text
+        assert b_pet["name"] not in a_appointments.text
+        assert b_tutor["name"] not in a_appointments.text
+
+        a_admin_appointments = client.get(
+            "/api/v1/appointments",
+            headers=admin_a,
+            params={"date": "2030-06-15"},
+        )
+        assert a_admin_appointments.status_code == 200, a_admin_appointments.text
+        assert [item["id"] for item in a_admin_appointments.json()["items"]] == [
+            a_appointment["id"]
+        ]
+
+        foreign_professional_filter = client.get(
+            "/api/v1/appointments",
+            headers=admin_a,
+            params={
+                "date": "2030-06-15",
+                "professional_id": str(seed.users["b_professional"].id),
+            },
+        )
+        assert foreign_professional_filter.status_code == 200, foreign_professional_filter.text
+        assert foreign_professional_filter.json()["total"] == 0
+        assert foreign_professional_filter.json()["items"] == []
+
+        foreign_status_filter = client.get(
+            "/api/v1/appointments",
+            headers=admin_a,
+            params={"date": "2030-06-15", "status": "em_atendimento"},
+        )
+        assert foreign_status_filter.status_code == 200, foreign_status_filter.text
+        assert foreign_status_filter.json()["total"] == 0
+        assert foreign_status_filter.json()["items"] == []
+
+        own_status_filter = client.get(
+            "/api/v1/appointments",
+            headers=admin_a,
+            params={"date": "2030-06-15", "status": "agendado"},
+        )
+        assert own_status_filter.status_code == 200, own_status_filter.text
+        assert [item["id"] for item in own_status_filter.json()["items"]] == [a_appointment["id"]]
+
+        own_professional_filter = client.get(
+            "/api/v1/appointments",
+            headers=admin_a,
+            params={
+                "date": "2030-06-15",
+                "professional_id": str(seed.users["a_professional"].id),
+            },
+        )
+        assert own_professional_filter.status_code == 200, own_professional_filter.text
+        assert [item["id"] for item in own_professional_filter.json()["items"]] == [
+            a_appointment["id"]
+        ]
+
+        b_appointments = client.get(
+            "/api/v1/appointments",
+            headers=admin_b,
+            params={"date": "2030-06-15"},
+        )
+        assert b_appointments.status_code == 200, b_appointments.text
+        b_appointments_body = b_appointments.json()
+        assert b_appointments_body["total"] == 1
+        assert [item["id"] for item in b_appointments_body["items"]] == [b_appointment["id"]]
+        assert a_appointment["id"] not in b_appointments.text
+
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(Service)) == 4
+        assert db_session.scalar(select(func.count()).select_from(Appointment)) == 2
+
+    def test_service_and_appointment_rbac_and_professional_ownership(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        professional_headers = auth_headers(seed.users["a_professional"])
+
+        service = _create_service_resource(client, admin_a, name="Serviço RBAC")
+        tutor = _create_tutor_resource(
+            client, admin_a, name="Tutor RBAC Serviço", email="tutor.rbac.servico@example.com"
+        )
+        pet = _create_pet_resource(client, admin_a, tutor["id"], name="Pet RBAC Serviço")
+
+        second_professional_response = client.post(
+            "/api/v1/users",
+            headers=admin_a,
+            json={
+                "name": "Profissional Dois RBAC",
+                "email": "profissional.dois.rbac@example.com",
+                "password": SEED_PASSWORD,
+                "role": "professional",
+            },
+        )
+        assert second_professional_response.status_code == 201, second_professional_response.text
+        second_professional = second_professional_response.json()
+        second_professional["tenant_id"] = str(seed.tenants["a"].id)
+        second_professional_headers = auth_headers(second_professional)
+
+        timezone_name = seed.tenants["a"].timezone
+        today = today_in_timezone(timezone_name)
+        timezone = ZoneInfo(timezone_name)
+        first_start = datetime.combine(today, time(9, 0), tzinfo=timezone).isoformat()
+        second_start = datetime.combine(today, time(11, 0), tzinfo=timezone).isoformat()
+
+        first_appointment = _create_appointment_resource(
+            client,
+            attendant_a,
+            tutor["id"],
+            pet["id"],
+            service["id"],
+            seed.users["a_professional"].id,
+            start_at=first_start,
+        )
+        second_appointment = _create_appointment_resource(
+            client,
+            attendant_a,
+            tutor["id"],
+            pet["id"],
+            service["id"],
+            second_professional["id"],
+            start_at=second_start,
+        )
+
+        service_id = uuid.UUID(service["id"])
+        first_appointment_id = uuid.UUID(first_appointment["id"])
+        second_appointment_id = uuid.UUID(second_appointment["id"])
+        service_before = _snapshot_service(db_session, service_id)
+        first_appointment_before = _snapshot_appointment(db_session, first_appointment_id)
+        second_appointment_before = _snapshot_appointment(db_session, second_appointment_id)
+
+        def assert_forbidden(
+            headers: dict[str, str],
+            method: str,
+            path: str,
+            payload: dict[str, object] | None,
+        ) -> None:
+            kwargs: dict[str, Any] = {"headers": headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        for method, path, payload in [
+            ("POST", "/api/v1/services", _service_payload(name="Serviço Proibido")),
+            ("PATCH", f"/api/v1/services/{service['id']}", {"name": "Nome Proibido"}),
+            ("POST", f"/api/v1/services/{service['id']}/deactivate", None),
+            ("POST", f"/api/v1/services/{service['id']}/reactivate", None),
+        ]:
+            assert_forbidden(attendant_a, method, path, payload)
+
+        assert client.get("/api/v1/services", headers=attendant_a).status_code == 200
+        assert (
+            client.get(f"/api/v1/services/{service['id']}", headers=attendant_a).status_code == 200
+        )
+
+        professional_create_payload = _appointment_payload(
+            tutor["id"],
+            pet["id"],
+            service["id"],
+            str(seed.users["a_professional"].id),
+            start_at=datetime.combine(today, time(15, 0), tzinfo=timezone).isoformat(),
+        )
+        for method, path, payload in [
+            ("GET", "/api/v1/services", None),
+            ("GET", f"/api/v1/services/{service['id']}", None),
+            (
+                "POST",
+                "/api/v1/services",
+                _service_payload(name="Serviço Proibido Profissional"),
+            ),
+            (
+                "PATCH",
+                f"/api/v1/services/{service['id']}",
+                {"name": "Nome Proibido Profissional"},
+            ),
+            ("POST", f"/api/v1/services/{service['id']}/deactivate", None),
+            ("POST", f"/api/v1/services/{service['id']}/reactivate", None),
+            ("POST", "/api/v1/appointments", professional_create_payload),
+        ]:
+            assert_forbidden(professional_headers, method, path, payload)
+
+        assert _snapshot_service(db_session, service_id) == service_before
+        assert _snapshot_appointment(db_session, first_appointment_id) == first_appointment_before
+        assert _snapshot_appointment(db_session, second_appointment_id) == second_appointment_before
+        assert db_session.scalar(select(func.count()).select_from(Service)) == 1
+        assert db_session.scalar(select(func.count()).select_from(Appointment)) == 2
+
+        own_list = client.get("/api/v1/appointments", headers=professional_headers)
+        assert own_list.status_code == 200, own_list.text
+        own_list_body = own_list.json()
+        assert own_list_body["total"] == 1
+        assert [item["id"] for item in own_list_body["items"]] == [first_appointment["id"]]
+
+        for params in (
+            {"professional_id": second_professional["id"]},
+            {
+                "date": today.isoformat(),
+                "professional_id": second_professional["id"],
+            },
+            {"date": (today - timedelta(days=1)).isoformat()},
+            {"date": (today + timedelta(days=1)).isoformat()},
+        ):
+            response = client.get(
+                "/api/v1/appointments", headers=professional_headers, params=params
+            )
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        own_detail = client.get(
+            f"/api/v1/appointments/{first_appointment['id']}",
+            headers=professional_headers,
+        )
+        assert own_detail.status_code == 200, own_detail.text
+        assert own_detail.json()["id"] == first_appointment["id"]
+
+        other_detail = client.get(
+            f"/api/v1/appointments/{second_appointment['id']}",
+            headers=professional_headers,
+        )
+        other_detail_body = _assert_error(other_detail, 403, "FORBIDDEN")
+        assert other_detail_body["message"] == "Você não tem permissão para esta operação."
+        assert pet["name"] not in other_detail.text
+        assert tutor["name"] not in other_detail.text
+
+        other_status_update = client.patch(
+            f"/api/v1/appointments/{second_appointment['id']}/status",
+            headers=professional_headers,
+            json={"status": "em_atendimento"},
+        )
+        other_status_body = _assert_error(other_status_update, 403, "FORBIDDEN")
+        assert other_status_body["message"] == "Você não tem permissão para esta operação."
+        assert _snapshot_appointment(db_session, second_appointment_id) == second_appointment_before
+
+        own_status_update = client.patch(
+            f"/api/v1/appointments/{first_appointment['id']}/status",
+            headers=professional_headers,
+            json={"status": "em_atendimento"},
+        )
+        assert own_status_update.status_code == 200, own_status_update.text
+        assert own_status_update.json()["status"] == "em_atendimento"
+        db_session.expire_all()
+        assert db_session.get(Appointment, first_appointment_id).status == "em_atendimento"
+
+        second_own_detail = client.get(
+            f"/api/v1/appointments/{second_appointment['id']}",
+            headers=second_professional_headers,
+        )
+        assert second_own_detail.status_code == 200, second_own_detail.text
+        second_own_update = client.patch(
+            f"/api/v1/appointments/{second_appointment['id']}/status",
+            headers=second_professional_headers,
+            json={"status": "em_atendimento"},
+        )
+        assert second_own_update.status_code == 200, second_own_update.text
+        assert second_own_update.json()["status"] == "em_atendimento"
+
+        attendant_list = client.get(
+            "/api/v1/appointments",
+            headers=attendant_a,
+            params={"date": today.isoformat()},
+        )
+        assert attendant_list.status_code == 200, attendant_list.text
+        assert attendant_list.json()["total"] == 2
+        assert {item["id"] for item in attendant_list.json()["items"]} == {
+            first_appointment["id"],
+            second_appointment["id"],
+        }
+
+        attendant_status_update = client.patch(
+            f"/api/v1/appointments/{second_appointment['id']}/status",
+            headers=attendant_a,
+            json={"status": "cancelado"},
+        )
+        assert attendant_status_update.status_code == 200, attendant_status_update.text
+        assert attendant_status_update.json()["status"] == "cancelado"
+        db_session.expire_all()
+        assert db_session.get(Appointment, second_appointment_id).status == "cancelado"
+        assert db_session.scalar(select(func.count()).select_from(Service)) == 1
+
+
 class TestAdminRbac:
     @pytest.mark.parametrize("actor_key", ["a_attendant", "a_professional"])
     def test_non_admin_roles_receive_403_on_all_user_and_tenant_admin_routes(
@@ -946,6 +1614,26 @@ class TestJwtAndSessionSecurity:
             ("POST", "/api/v1/tutors", _tutor_payload()),
             ("GET", f"/api/v1/tutors/{uuid.uuid4()}/history", None),
             ("GET", f"/api/v1/pets/{uuid.uuid4()}", None),
+            ("GET", "/api/v1/services", None),
+            ("POST", "/api/v1/services", _service_payload()),
+            ("GET", f"/api/v1/services/{uuid.uuid4()}", None),
+            ("GET", "/api/v1/appointments", None),
+            (
+                "POST",
+                "/api/v1/appointments",
+                _appointment_payload(
+                    str(uuid.uuid4()),
+                    str(uuid.uuid4()),
+                    str(uuid.uuid4()),
+                    str(uuid.uuid4()),
+                ),
+            ),
+            ("GET", f"/api/v1/appointments/{uuid.uuid4()}", None),
+            (
+                "PATCH",
+                f"/api/v1/appointments/{uuid.uuid4()}/status",
+                {"status": "em_atendimento"},
+            ),
             (
                 "POST",
                 "/api/v1/users",
