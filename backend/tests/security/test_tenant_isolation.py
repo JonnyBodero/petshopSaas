@@ -1,0 +1,665 @@
+"""Matriz de isolamento multi-tenant, RBAC e segurança de sessão do MVP.
+
+As classes abaixo cobrem a História 1 e formam a base estruturada para que as
+próximas histórias adicionem novos métodos/classes de recursos (tutores, pets,
+serviços, agenda, produtos, estoque, vendas e finanças) sem alterar os helpers.
+"""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import jwt
+import pytest
+from sqlalchemy import func, select
+
+from app.core.security import create_access_token
+from app.models import Tenant, User
+
+SEED_PASSWORD = "SenhaForte123!"
+
+
+def _assert_error(response, status_code: int, code: str) -> dict[str, Any]:
+    assert response.status_code == status_code, response.text
+    body = response.json()
+    assert body["code"] == code
+    assert isinstance(body["message"], str) and body["message"]
+    return body
+
+
+def _user_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Usuario RBAC",
+        "email": "usuario.rbac@example.com",
+        "password": SEED_PASSWORD,
+        "role": "attendant",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _snapshot_users(db_session, tenant_id: uuid.UUID) -> dict[uuid.UUID, tuple[Any, ...]]:
+    db_session.expire_all()
+    rows = db_session.scalars(
+        select(User).where(User.tenant_id == tenant_id).order_by(User.id)
+    ).all()
+    return {
+        user.id: (
+            user.name,
+            user.email,
+            user.password_hash,
+            user.role,
+            user.is_active,
+            user.must_change_password,
+        )
+        for user in rows
+    }
+
+
+def _assert_no_internal_details(response) -> None:
+    text = response.text.lower()
+    for forbidden in (
+        "traceback",
+        "psycopg",
+        "sqlalchemy",
+        "argon2",
+        "password_hash",
+        'file "',
+    ):
+        assert forbidden not in text
+
+
+class TestTenantIsolationUsers:
+    @pytest.mark.parametrize("foreign_key", ["b_admin", "b_attendant", "b_professional"])
+    def test_foreign_tenant_user_ids_return_404_without_changing_data(
+        self, client, seed, auth_headers, db_session, foreign_key
+    ) -> None:
+        admin_a_headers = auth_headers(seed.users["a_admin"])
+        foreign = seed.users[foreign_key]
+        before = _snapshot_users(db_session, seed.tenants["b"].id)
+
+        operations = [
+            ("GET", f"/api/v1/users/{foreign.id}", None),
+            ("PATCH", f"/api/v1/users/{foreign.id}", {"name": "Invasor"}),
+            ("PATCH", f"/api/v1/users/{foreign.id}", {"role": "admin"}),
+            ("POST", f"/api/v1/users/{foreign.id}/deactivate", None),
+            ("POST", f"/api/v1/users/{foreign.id}/reactivate", None),
+            ("POST", f"/api/v1/users/{foreign.id}/reset-password", None),
+        ]
+        for method, path, payload in operations:
+            kwargs: dict[str, Any] = {"headers": admin_a_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            assert foreign.email not in response.text
+            assert foreign.name not in response.text
+            _assert_no_internal_details(response)
+
+        assert _snapshot_users(db_session, seed.tenants["b"].id) == before
+
+    def test_foreign_tenant_user_ids_return_404_in_both_directions(
+        self, client, seed, auth_headers
+    ) -> None:
+        admin_b_headers = auth_headers(seed.users["b_admin"])
+        foreign = seed.users["a_professional"]
+
+        detail = client.get(f"/api/v1/users/{foreign.id}", headers=admin_b_headers)
+        _assert_error(detail, 404, "NOT_FOUND")
+
+        patch = client.patch(
+            f"/api/v1/users/{foreign.id}",
+            headers=admin_b_headers,
+            json={"name": "Invasor B"},
+        )
+        _assert_error(patch, 404, "NOT_FOUND")
+
+        deactivate = client.post(
+            f"/api/v1/users/{foreign.id}/deactivate",
+            headers=admin_b_headers,
+        )
+        _assert_error(deactivate, 404, "NOT_FOUND")
+
+        reset = client.post(
+            f"/api/v1/users/{foreign.id}/reset-password",
+            headers=admin_b_headers,
+        )
+        _assert_error(reset, 404, "NOT_FOUND")
+
+    def test_user_listing_is_scoped_to_authenticated_tenant(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a_headers = auth_headers(seed.users["a_admin"])
+        admin_b_headers = auth_headers(seed.users["b_admin"])
+
+        deactivate_a = client.post(
+            f"/api/v1/users/{seed.users['a_professional'].id}/deactivate",
+            headers=admin_a_headers,
+        )
+        assert deactivate_a.status_code == 200, deactivate_a.text
+
+        b_attendant = db_session.get(User, seed.users["b_attendant"].id)
+        assert b_attendant is not None
+        b_attendant.is_active = False
+        db_session.commit()
+
+        tenant_a_ids = {
+            str(seed.users["a_admin"].id),
+            str(seed.users["a_attendant"].id),
+            str(seed.users["a_professional"].id),
+        }
+        tenant_b_ids = {
+            str(seed.users["b_admin"].id),
+            str(seed.users["b_attendant"].id),
+            str(seed.users["b_professional"].id),
+        }
+
+        default_list = client.get("/api/v1/users", headers=admin_a_headers)
+        assert default_list.status_code == 200, default_list.text
+        default_body = default_list.json()
+        assert default_body["total"] == 2
+        assert {item["id"] for item in default_body["items"]} == {
+            str(seed.users["a_admin"].id),
+            str(seed.users["a_attendant"].id),
+        }
+
+        include_list = client.get("/api/v1/users?include_inactive=true", headers=admin_a_headers)
+        assert include_list.status_code == 200, include_list.text
+        include_body = include_list.json()
+        assert include_body["total"] == 3
+        returned_ids = {item["id"] for item in include_body["items"]}
+        assert returned_ids == tenant_a_ids
+        assert returned_ids.isdisjoint(tenant_b_ids)
+        for email in (user.email for user in seed.users.values() if ".b@" in user.email):
+            assert email not in include_list.text
+
+        paged = client.get(
+            "/api/v1/users?include_inactive=true&limit=1&offset=1",
+            headers=admin_a_headers,
+        )
+        assert paged.status_code == 200, paged.text
+        assert paged.json()["total"] == 3
+        assert len(paged.json()["items"]) == 1
+        assert paged.json()["items"][0]["id"] in tenant_a_ids
+
+        b_list = client.get("/api/v1/users?include_inactive=true", headers=admin_b_headers)
+        assert b_list.status_code == 200, b_list.text
+        assert b_list.json()["total"] == 3
+        assert {item["id"] for item in b_list.json()["items"]} == tenant_b_ids
+
+    def test_client_supplied_tenant_id_is_rejected_in_query_and_headers(
+        self, client, seed, auth_headers
+    ) -> None:
+        admin_a_headers = auth_headers(seed.users["a_admin"])
+        foreign_tenant_id = str(seed.tenants["b"].id)
+
+        query_attempt = client.get(
+            f"/api/v1/users?include_inactive=true&tenant_id={foreign_tenant_id}",
+            headers=admin_a_headers,
+        )
+        body = _assert_error(query_attempt, 422, "VALIDATION_ERROR")
+        assert any(error["field"] == "tenant_id" for error in body["errors"])
+
+        header_attempt = client.get(
+            "/api/v1/users?include_inactive=true",
+            headers={**admin_a_headers, "X-Tenant-Id": foreign_tenant_id},
+        )
+        body = _assert_error(header_attempt, 422, "VALIDATION_ERROR")
+        assert any(error["field"] == "tenant_id" for error in body["errors"])
+
+        underscore_header = client.get(
+            "/api/v1/users?include_inactive=true",
+            headers={**admin_a_headers, "tenant_id": foreign_tenant_id},
+        )
+        body = _assert_error(underscore_header, 422, "VALIDATION_ERROR")
+        assert any(error["field"] == "tenant_id" for error in body["errors"])
+
+        public_login_attempt = client.post(
+            f"/api/v1/auth/login?tenant_id={foreign_tenant_id}",
+            json={
+                "email": seed.users["a_admin"].email,
+                "password": seed.password,
+            },
+        )
+        _assert_error(public_login_attempt, 422, "VALIDATION_ERROR")
+
+        for response in (query_attempt, header_attempt, underscore_header):
+            assert foreign_tenant_id not in response.text
+            _assert_no_internal_details(response)
+
+    def test_tenant_configuration_only_reads_and_updates_own_tenant(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a_headers = auth_headers(seed.users["a_admin"])
+        tenant_b_before = db_session.get(Tenant, seed.tenants["b"].id)
+        assert tenant_b_before is not None
+        b_snapshot = (tenant_b_before.name, tenant_b_before.timezone)
+
+        own_read = client.get("/api/v1/tenant", headers=admin_a_headers)
+        assert own_read.status_code == 200, own_read.text
+        assert own_read.json() == {
+            "id": str(seed.tenants["a"].id),
+            "name": seed.tenants["a"].name,
+            "timezone": seed.tenants["a"].timezone,
+        }
+
+        own_patch = client.patch(
+            "/api/v1/tenant",
+            headers=admin_a_headers,
+            json={"name": "Alfa Atualizado", "timezone": "America/Fortaleza"},
+        )
+        assert own_patch.status_code == 200, own_patch.text
+        assert own_patch.json()["name"] == "Alfa Atualizado"
+        assert own_patch.json()["timezone"] == "America/Fortaleza"
+
+        body_attempt = client.patch(
+            "/api/v1/tenant",
+            headers=admin_a_headers,
+            json={
+                "name": "Outro Tenant",
+                "tenant_id": str(seed.tenants["b"].id),
+            },
+        )
+        body = _assert_error(body_attempt, 422, "VALIDATION_ERROR")
+        assert any(error["field"] == "tenant_id" for error in body["errors"])
+
+        query_attempt = client.get(
+            f"/api/v1/tenant?tenant_id={seed.tenants['b'].id}",
+            headers=admin_a_headers,
+        )
+        _assert_error(query_attempt, 422, "VALIDATION_ERROR")
+
+        header_attempt = client.get(
+            "/api/v1/tenant",
+            headers={**admin_a_headers, "X-Tenant-Id": str(seed.tenants["b"].id)},
+        )
+        _assert_error(header_attempt, 422, "VALIDATION_ERROR")
+
+        db_session.expire_all()
+        tenant_a_after = db_session.get(Tenant, seed.tenants["a"].id)
+        tenant_b_after = db_session.get(Tenant, seed.tenants["b"].id)
+        assert tenant_a_after is not None and tenant_b_after is not None
+        assert tenant_a_after.name == "Alfa Atualizado"
+        assert (tenant_b_after.name, tenant_b_after.timezone) == b_snapshot
+
+
+class TestAdminRbac:
+    @pytest.mark.parametrize("actor_key", ["a_attendant", "a_professional"])
+    def test_non_admin_roles_receive_403_on_all_user_and_tenant_admin_routes(
+        self, client, seed, auth_headers, db_session, actor_key
+    ) -> None:
+        actor = seed.users[actor_key]
+        headers = auth_headers(actor)
+        target = seed.users["a_attendant"]
+        before_users = _snapshot_users(db_session, seed.tenants["a"].id)
+        before_total_users = int(db_session.scalar(select(func.count()).select_from(User)) or 0)
+
+        operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", "/api/v1/tenant", None),
+            ("PATCH", "/api/v1/tenant", {"name": "Nome Indevido"}),
+            ("GET", "/api/v1/users", None),
+            ("GET", "/api/v1/users?include_inactive=true", None),
+            (
+                "POST",
+                "/api/v1/users",
+                _user_payload(email=f"rbac.{actor_key}@example.com", role="admin"),
+            ),
+            ("GET", f"/api/v1/users/{target.id}", None),
+            (
+                "PATCH",
+                f"/api/v1/users/{target.id}",
+                {"name": "Nome Indevido", "role": "admin"},
+            ),
+            ("POST", f"/api/v1/users/{target.id}/deactivate", None),
+            ("POST", f"/api/v1/users/{target.id}/reactivate", None),
+            ("POST", f"/api/v1/users/{target.id}/reset-password", None),
+        ]
+
+        for method, path, payload in operations:
+            kwargs: dict[str, Any] = {"headers": headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        assert _snapshot_users(db_session, seed.tenants["a"].id) == before_users
+        db_session.expire_all()
+        after_total_users = int(db_session.scalar(select(func.count()).select_from(User)) or 0)
+        assert after_total_users == before_total_users
+        assert (
+            db_session.scalars(select(User).where(User.email.like("rbac.%@example.com"))).all()
+            == []
+        )
+
+    @pytest.mark.parametrize(
+        ("method", "path", "payload"),
+        [
+            ("GET", "/api/v1/auth/me", None),
+            ("GET", "/api/v1/tenant", None),
+            ("PATCH", "/api/v1/tenant", {"name": "Sem Token"}),
+            ("GET", "/api/v1/users", None),
+            (
+                "POST",
+                "/api/v1/users",
+                _user_payload(email="sem.token@example.com"),
+            ),
+        ],
+    )
+    def test_protected_endpoints_require_authentication(
+        self, client, seed, method, path, payload
+    ) -> None:
+        kwargs: dict[str, Any] = {}
+        if payload is not None:
+            kwargs["json"] = payload
+        response = client.request(method, path, **kwargs)
+        body = _assert_error(response, 401, "AUTHENTICATION_REQUIRED")
+        assert body["message"] == "Autenticação necessária."
+        _assert_no_internal_details(response)
+
+    def test_protected_user_id_routes_require_authentication(self, client, seed) -> None:
+        target = seed.users["a_attendant"]
+        for method, path in (
+            ("GET", f"/api/v1/users/{target.id}"),
+            ("PATCH", f"/api/v1/users/{target.id}"),
+            ("POST", f"/api/v1/users/{target.id}/deactivate"),
+            ("POST", f"/api/v1/users/{target.id}/reactivate"),
+            ("POST", f"/api/v1/users/{target.id}/reset-password"),
+        ):
+            response = client.request(method, path)
+            _assert_error(response, 401, "AUTHENTICATION_REQUIRED")
+
+
+class TestJwtAndSessionSecurity:
+    def test_missing_malformed_expired_tampered_and_unknown_tokens_are_rejected(
+        self, client, seed, settings, auth_headers
+    ) -> None:
+        missing = client.get("/api/v1/auth/me")
+        _assert_error(missing, 401, "AUTHENTICATION_REQUIRED")
+
+        for header in ("Basic abc", "Bearer", "Bearer   "):
+            malformed = client.get("/api/v1/auth/me", headers={"Authorization": header})
+            _assert_error(malformed, 401, "AUTHENTICATION_REQUIRED")
+
+        garbage = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer invalido"})
+        _assert_error(garbage, 401, "INVALID_TOKEN")
+
+        valid_headers = auth_headers(seed.users["a_admin"])
+        valid_token = valid_headers["Authorization"].removeprefix("Bearer ")
+        tampered = valid_token[:-1] + ("A" if valid_token[-1] != "A" else "B")
+        tampered_response = client.get(
+            "/api/v1/auth/me", headers={"Authorization": f"Bearer {tampered}"}
+        )
+        _assert_error(tampered_response, 401, "INVALID_TOKEN")
+
+        expired_token = create_access_token(
+            subject=str(seed.users["a_admin"].id),
+            tenant_id=str(seed.tenants["a"].id),
+            role="admin",
+            secret=settings.jwt_secret,
+            ttl_minutes=60,
+            now=datetime.now(UTC) - timedelta(hours=3),
+        )
+        expired = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {expired_token}"},
+        )
+        _assert_error(expired, 401, "INVALID_TOKEN")
+
+        wrong_secret_token = create_access_token(
+            subject=str(seed.users["a_admin"].id),
+            tenant_id=str(seed.tenants["a"].id),
+            role="admin",
+            secret="segredo-errado-com-mais-de-32-bytes-0001",
+            ttl_minutes=60,
+        )
+        wrong_secret = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {wrong_secret_token}"},
+        )
+        _assert_error(wrong_secret, 401, "INVALID_TOKEN")
+
+        now = int(datetime.now(UTC).timestamp())
+        payload = {
+            "sub": str(seed.users["a_admin"].id),
+            "tenant_id": str(seed.tenants["a"].id),
+            "role": "admin",
+            "iat": now,
+            "exp": now + 3600,
+        }
+        missing_jti_token = jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+        missing_jti = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {missing_jti_token}"},
+        )
+        _assert_error(missing_jti, 401, "INVALID_TOKEN")
+
+        unsigned_token = jwt.encode(payload, key=None, algorithm="none")
+        unsigned = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {unsigned_token}"},
+        )
+        _assert_error(unsigned, 401, "INVALID_TOKEN")
+
+        for response in (
+            garbage,
+            tampered_response,
+            expired,
+            wrong_secret,
+            missing_jti,
+            unsigned,
+        ):
+            assert response.json()["message"] == "Token inválido ou expirado."
+            _assert_no_internal_details(response)
+
+    def test_token_claims_must_match_database_user_tenant_and_role(
+        self, client, seed, settings
+    ) -> None:
+        a_admin = seed.users["a_admin"]
+        b_admin = seed.users["b_admin"]
+        a_attendant = seed.users["a_attendant"]
+
+        invalid_tokens = [
+            create_access_token(
+                subject=str(a_admin.id),
+                tenant_id=str(seed.tenants["b"].id),
+                role="admin",
+                secret=settings.jwt_secret,
+            ),
+            create_access_token(
+                subject=str(b_admin.id),
+                tenant_id=str(seed.tenants["a"].id),
+                role="admin",
+                secret=settings.jwt_secret,
+            ),
+            create_access_token(
+                subject=str(a_attendant.id),
+                tenant_id=str(seed.tenants["a"].id),
+                role="admin",
+                secret=settings.jwt_secret,
+            ),
+            create_access_token(
+                subject=str(a_admin.id),
+                tenant_id=str(seed.tenants["a"].id),
+                role="professional",
+                secret=settings.jwt_secret,
+            ),
+            create_access_token(
+                subject=str(uuid.uuid4()),
+                tenant_id=str(seed.tenants["a"].id),
+                role="admin",
+                secret=settings.jwt_secret,
+            ),
+        ]
+        for token in invalid_tokens:
+            response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+            _assert_error(response, 401, "INVALID_TOKEN")
+            restricted = client.get("/api/v1/users", headers={"Authorization": f"Bearer {token}"})
+            _assert_error(restricted, 401, "INVALID_TOKEN")
+
+        b_token = create_access_token(
+            subject=str(b_admin.id),
+            tenant_id=str(b_admin.tenant_id),
+            role="admin",
+            secret=settings.jwt_secret,
+        )
+        own_identity = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {b_token}"})
+        assert own_identity.status_code == 200, own_identity.text
+        assert own_identity.json()["email"] == b_admin.email
+
+    def test_role_change_invalidates_existing_token(self, client, seed, auth_headers) -> None:
+        admin_headers = auth_headers(seed.users["a_admin"])
+        attendant = seed.users["a_attendant"]
+
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": seed.password},
+        )
+        assert login.status_code == 200, login.text
+        old_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        changed = client.patch(
+            f"/api/v1/users/{attendant.id}",
+            headers=admin_headers,
+            json={"role": "professional"},
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["role"] == "professional"
+
+        old_token = client.get("/api/v1/auth/me", headers=old_headers)
+        _assert_error(old_token, 401, "INVALID_TOKEN")
+
+        new_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": seed.password},
+        )
+        assert new_login.status_code == 200, new_login.text
+        assert new_login.json()["user"]["role"] == "professional"
+        new_headers = {"Authorization": f"Bearer {new_login.json()['access_token']}"}
+        me = client.get("/api/v1/auth/me", headers=new_headers)
+        assert me.status_code == 200, me.text
+        assert me.json()["role"] == "professional"
+
+    def test_deactivated_user_token_and_login_are_rejected(
+        self, client, seed, auth_headers
+    ) -> None:
+        admin_headers = auth_headers(seed.users["a_admin"])
+        attendant = seed.users["a_attendant"]
+
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": seed.password},
+        )
+        assert login.status_code == 200, login.text
+        user_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        deactivated = client.post(
+            f"/api/v1/users/{attendant.id}/deactivate",
+            headers=admin_headers,
+        )
+        assert deactivated.status_code == 200, deactivated.text
+
+        for path in ("/api/v1/auth/me", "/api/v1/users", "/api/v1/tenant"):
+            response = client.get(path, headers=user_headers)
+            _assert_error(response, 401, "INVALID_TOKEN")
+
+        relogin = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": seed.password},
+        )
+        body = _assert_error(relogin, 401, "INVALID_CREDENTIALS")
+        assert body["message"] == "E-mail ou senha inválidos."
+
+        reactivated = client.post(
+            f"/api/v1/users/{attendant.id}/reactivate",
+            headers=admin_headers,
+        )
+        assert reactivated.status_code == 200, reactivated.text
+        fresh_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": seed.password},
+        )
+        assert fresh_login.status_code == 200, fresh_login.text
+
+    def test_password_change_gate_allows_only_me_and_change_password(
+        self, client, seed, auth_headers
+    ) -> None:
+        admin_headers = auth_headers(seed.users["a_admin"])
+        attendant = seed.users["a_attendant"]
+
+        reset = client.post(
+            f"/api/v1/users/{attendant.id}/reset-password",
+            headers=admin_headers,
+        )
+        assert reset.status_code == 200, reset.text
+        temporary_password = reset.json()["temporary_password"]
+
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": attendant.email, "password": temporary_password},
+        )
+        assert login.status_code == 200, login.text
+        assert login.json()["must_change_password"] is True
+        token_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        me = client.get("/api/v1/auth/me", headers=token_headers)
+        assert me.status_code == 200, me.text
+        assert me.json()["must_change_password"] is True
+
+        wrong_current = client.post(
+            "/api/v1/auth/change-password",
+            headers=token_headers,
+            json={
+                "current_password": seed.password,
+                "new_password": "OutraSenhaForte123!",
+            },
+        )
+        body = _assert_error(wrong_current, 422, "VALIDATION_ERROR")
+        assert any(error["field"] == "current_password" for error in body["errors"])
+
+        blocked_operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", "/api/v1/tenant", None),
+            ("PATCH", "/api/v1/tenant", {"name": "Bloqueado"}),
+            ("GET", "/api/v1/users", None),
+            (
+                "POST",
+                "/api/v1/users",
+                _user_payload(email="bloqueado@example.com"),
+            ),
+            ("GET", f"/api/v1/users/{attendant.id}", None),
+            ("POST", f"/api/v1/users/{attendant.id}/deactivate", None),
+            ("POST", f"/api/v1/users/{attendant.id}/reset-password", None),
+        ]
+        for method, path, payload in blocked_operations:
+            kwargs: dict[str, Any] = {"headers": token_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "PASSWORD_CHANGE_REQUIRED")
+            assert "Troca de senha" in body["message"]
+            _assert_no_internal_details(response)
+
+        new_password = "SenhaDefinitiva123!"
+        changed = client.post(
+            "/api/v1/auth/change-password",
+            headers=token_headers,
+            json={
+                "current_password": temporary_password,
+                "new_password": new_password,
+            },
+        )
+        assert changed.status_code == 204, changed.text
+        assert changed.content == b""
+
+        me_after = client.get("/api/v1/auth/me", headers=token_headers)
+        assert me_after.status_code == 200, me_after.text
+        assert me_after.json()["must_change_password"] is False
+
+        forbidden_by_role = client.get("/api/v1/users", headers=token_headers)
+        _assert_error(forbidden_by_role, 403, "FORBIDDEN")
+
+        public_health = client.get("/health", headers=token_headers)
+        assert public_health.status_code == 200
+        assert public_health.json() == {"status": "ok"}

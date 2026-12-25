@@ -5,11 +5,23 @@
 __pycache__/
 *.py[cod]
 .venv/
+venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
 
 # Ambiente e segredos
 .env
 .env.*
 !.env.example
+
+# Logs e temporários
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
