@@ -7,6 +7,7 @@ serviços, agenda, produtos, estoque, vendas e finanças) sem alterar os helpers
 
 import uuid
 from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -2214,3 +2215,301 @@ def _db_product_stock_for_security(db_session, product_id: str) -> int:
     product = db_session.get(Product, uuid.UUID(product_id))
     assert product is not None
     return product.stock_quantity
+
+
+def _insert_financial_sale_for_security(
+    db_session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    amount: str,
+    occurred_at: datetime,
+    cancelled: bool = False,
+) -> uuid.UUID:
+    sale_id = uuid.uuid4()
+    sale = Sale(
+        id=sale_id,
+        tenant_id=tenant_id,
+        tutor_id=None,
+        pet_id=None,
+        payment_method="pix",
+        total_amount=Decimal(amount),
+        status="cancelada" if cancelled else "finalizada",
+        created_by_user_id=user_id,
+        created_at=occurred_at,
+        updated_at=occurred_at,
+        cancelled_at=occurred_at if cancelled else None,
+        cancelled_by_user_id=user_id if cancelled else None,
+    )
+    db_session.add(sale)
+    db_session.flush()
+    return sale_id
+
+
+class TestFinancialIsolation:
+    def test_financial_rbac_denies_attendant_and_professional(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        professional_a = auth_headers(seed.users["a_professional"])
+        period = {"start_date": "2026-12-01", "end_date": "2026-12-31"}
+
+        created = client.post(
+            "/api/v1/financial/expenses",
+            headers=admin_a,
+            json={
+                "description": "Despesa Admin",
+                "category": "Utilidades",
+                "amount": "75.00",
+                "date": "2026-12-10",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+        for headers in (attendant_a, professional_a):
+            operations: list[
+                tuple[str, str, dict[str, object] | None, dict[str, object] | None]
+            ] = [
+                (
+                    "POST",
+                    "/api/v1/financial/expenses",
+                    {
+                        "description": "Despesa Proibida",
+                        "category": "Utilidades",
+                        "amount": "10.00",
+                        "date": "2026-12-10",
+                    },
+                    None,
+                ),
+                ("GET", "/api/v1/financial/entries", None, period),
+                ("GET", "/api/v1/financial/summary", None, period),
+            ]
+            for method, path, payload, params in operations:
+                kwargs: dict[str, Any] = {"headers": headers}
+                if payload is not None:
+                    kwargs["json"] = payload
+                if params is not None:
+                    kwargs["params"] = params
+                response = client.request(method, path, **kwargs)
+                body = _assert_error(response, 403, "FORBIDDEN")
+                assert body["message"] == "Você não tem permissão para esta operação."
+                _assert_no_internal_details(response)
+
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(FinancialEntry)) == 1
+
+        allowed_entries = client.get("/api/v1/financial/entries", headers=admin_a, params=period)
+        assert allowed_entries.status_code == 200, allowed_entries.text
+        allowed_summary = client.get("/api/v1/financial/summary", headers=admin_a, params=period)
+        assert allowed_summary.status_code == 200, allowed_summary.text
+        assert allowed_summary.json()["total_expense"] == "75.00"
+
+    def test_financial_data_and_summaries_are_scoped_to_authenticated_tenant(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        admin_b = auth_headers(seed.users["b_admin"])
+
+        expense_a_response = client.post(
+            "/api/v1/financial/expenses",
+            headers=admin_a,
+            json={
+                "description": "Despesa Pública A",
+                "category": "Utilidades",
+                "amount": "111.11",
+                "date": "2026-12-15",
+            },
+        )
+        assert expense_a_response.status_code == 201, expense_a_response.text
+        expense_a = expense_a_response.json()
+
+        expense_b_response = client.post(
+            "/api/v1/financial/expenses",
+            headers=admin_b,
+            json={
+                "description": "Despesa Secreta B",
+                "category": "Utilidades",
+                "amount": "333.33",
+                "date": "2026-12-15",
+            },
+        )
+        assert expense_b_response.status_code == 201, expense_b_response.text
+        expense_b = expense_b_response.json()
+
+        tenant_b_id = seed.tenants["b"].id
+        user_b_id = seed.users["b_admin"].id
+        sale_b_revenue = _insert_financial_sale_for_security(
+            db_session,
+            tenant_id=tenant_b_id,
+            user_id=user_b_id,
+            amount="777.00",
+            occurred_at=datetime(2026, 12, 15, 15, 0, 0, tzinfo=UTC),
+        )
+        sale_b_reversal = _insert_financial_sale_for_security(
+            db_session,
+            tenant_id=tenant_b_id,
+            user_id=user_b_id,
+            amount="50.00",
+            occurred_at=datetime(2026, 12, 16, 14, 0, 0, tzinfo=UTC),
+            cancelled=True,
+        )
+        revenue_b_id = uuid.uuid4()
+        reversal_b_id = uuid.uuid4()
+        db_session.add_all(
+            [
+                FinancialEntry(
+                    id=revenue_b_id,
+                    tenant_id=tenant_b_id,
+                    entry_type="revenue",
+                    description="Receita Secreta B",
+                    category=None,
+                    amount=Decimal("777.00"),
+                    occurred_at=datetime(2026, 12, 15, 15, 0, 0, tzinfo=UTC),
+                    source_sale_id=sale_b_revenue,
+                    created_by_user_id=user_b_id,
+                    created_at=datetime(2026, 12, 15, 15, 0, 0, tzinfo=UTC),
+                ),
+                FinancialEntry(
+                    id=reversal_b_id,
+                    tenant_id=tenant_b_id,
+                    entry_type="reversal",
+                    description="Estorno Secreto B",
+                    category=None,
+                    amount=Decimal("50.00"),
+                    occurred_at=datetime(2026, 12, 16, 14, 0, 0, tzinfo=UTC),
+                    source_sale_id=sale_b_reversal,
+                    created_by_user_id=user_b_id,
+                    created_at=datetime(2026, 12, 16, 14, 0, 0, tzinfo=UTC),
+                ),
+            ]
+        )
+        db_session.commit()
+
+        december = {"start_date": "2026-12-01", "end_date": "2026-12-31"}
+        day_15 = {"start_date": "2026-12-15", "end_date": "2026-12-15"}
+
+        for period in (december, day_15):
+            entries_a = client.get("/api/v1/financial/entries", headers=admin_a, params=period)
+            assert entries_a.status_code == 200, entries_a.text
+            entries_body = entries_a.json()
+            assert entries_body["total"] == 1
+            assert [item["id"] for item in entries_body["items"]] == [expense_a["id"]]
+            for leaked in (
+                expense_b["id"],
+                str(revenue_b_id),
+                str(reversal_b_id),
+                "Despesa Secreta B",
+                "Receita Secreta B",
+                "Estorno Secreto B",
+                "333.33",
+                "777.00",
+                "50.00",
+            ):
+                assert leaked not in entries_a.text
+
+            summary_a = client.get("/api/v1/financial/summary", headers=admin_a, params=period)
+            assert summary_a.status_code == 200, summary_a.text
+            assert summary_a.json() == {
+                "start_date": period["start_date"],
+                "end_date": period["end_date"],
+                "total_revenue": "0.00",
+                "total_expense": "111.11",
+                "balance": "-111.11",
+            }
+            for leaked in (
+                expense_b["id"],
+                str(revenue_b_id),
+                str(reversal_b_id),
+                "Despesa Secreta B",
+                "Receita Secreta B",
+                "Estorno Secreto B",
+                "333.33",
+                "777.00",
+                "50.00",
+            ):
+                assert leaked not in summary_a.text
+
+        expected_a_entries = {
+            "expense": [expense_a["id"]],
+            "revenue": [],
+            "reversal": [],
+        }
+        for entry_type, expected_ids in expected_a_entries.items():
+            filtered = client.get(
+                "/api/v1/financial/entries",
+                headers=admin_a,
+                params={**december, "entry_type": entry_type},
+            )
+            assert filtered.status_code == 200, filtered.text
+            filtered_body = filtered.json()
+            assert filtered_body["total"] == len(expected_ids)
+            assert [item["id"] for item in filtered_body["items"]] == expected_ids
+            for leaked in (
+                expense_b["id"],
+                str(revenue_b_id),
+                str(reversal_b_id),
+                "Secreta B",
+                "333.33",
+                "777.00",
+            ):
+                assert leaked not in filtered.text
+
+        summary_b_december = client.get(
+            "/api/v1/financial/summary", headers=admin_b, params=december
+        )
+        assert summary_b_december.status_code == 200, summary_b_december.text
+        assert summary_b_december.json() == {
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-31",
+            "total_revenue": "727.00",
+            "total_expense": "333.33",
+            "balance": "393.67",
+        }
+        entries_b = client.get("/api/v1/financial/entries", headers=admin_b, params=december)
+        assert entries_b.status_code == 200, entries_b.text
+        assert entries_b.json()["total"] == 3
+        assert {item["id"] for item in entries_b.json()["items"]} == {
+            expense_b["id"],
+            str(revenue_b_id),
+            str(reversal_b_id),
+        }
+
+        foreign_tenant_id = str(tenant_b_id)
+        rejected_requests = [
+            client.get(
+                "/api/v1/financial/entries",
+                headers=admin_a,
+                params={**december, "tenant_id": foreign_tenant_id},
+            ),
+            client.get(
+                "/api/v1/financial/entries",
+                headers={**admin_a, "X-Tenant-Id": foreign_tenant_id},
+                params=december,
+            ),
+            client.get(
+                "/api/v1/financial/summary",
+                headers=admin_a,
+                params={**december, "tenant_id": foreign_tenant_id},
+            ),
+            client.post(
+                "/api/v1/financial/expenses",
+                headers=admin_a,
+                json={
+                    "description": "Despesa Invasora",
+                    "category": "Utilidades",
+                    "amount": "1.00",
+                    "date": "2026-12-15",
+                    "tenant_id": foreign_tenant_id,
+                },
+            ),
+        ]
+        for response in rejected_requests:
+            body = _assert_error(response, 422, "VALIDATION_ERROR")
+            assert body["errors"]
+            assert "Secreta B" not in response.text
+            assert foreign_tenant_id not in response.text
+            _assert_no_internal_details(response)
+
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(FinancialEntry)) == 4

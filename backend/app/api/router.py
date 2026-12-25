@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from app.api.routes import (
     appointments,
     auth,
+    financial,
     health,
     pets,
     products,
@@ -25,3 +26,4 @@ api_router.include_router(services.router)
 api_router.include_router(appointments.router)
 api_router.include_router(products.router)
 api_router.include_router(sales.router)
+api_router.include_router(financial.router)
