@@ -13,9 +13,10 @@
   header ou corpo em operações de domínio. Campos `tenant_id` enviados pelo cliente são rejeitados
   na validação.
 - **Papéis**: `admin` (Admin), `attendant` (Atendente), `professional` (Profissional). As
-  verificações de papel ocorrem nas dependências de rota e na camada de service. Identificadores
-  de recursos de outro tenant retornam **404** para não revelar existência; usuário autenticado
-  sem permissão para a operação retorna **403**.
+  verificações de papel ocorrem nas dependências de rota e nas regras de negócio que dependem do
+  papel (por exemplo, `include_inactive`, cancelamento de venda e endpoints financeiros).
+  Identificadores de recursos de outro tenant retornam **404** para não revelar existência;
+  usuário autenticado sem permissão para a operação retorna **403**.
 - **Troca obrigatória de senha**: quando `must_change_password = true`, somente
   `POST /api/v1/auth/change-password` e `GET /api/v1/auth/me` são permitidos; os demais endpoints
   autenticados retornam **403** com código `PASSWORD_CHANGE_REQUIRED`.
@@ -64,12 +65,12 @@
 | 409 | `SKU_ALREADY_EXISTS` | SKU já usado por outro produto do mesmo tenant |
 | 409 | `LAST_ADMIN_REQUIRED` | Operação deixaria o tenant sem nenhum Admin ativo |
 | 409 | `SALE_ALREADY_CANCELLED` | Tentativa de cancelar venda já cancelada |
-| 422 | `VALIDATION_ERROR` | Campo obrigatório ausente, tipo/formato inválido, valor fora da faixa, referência incompatível, transição inválida ou período inválido |
+| 422 | `VALIDATION_ERROR` | Campo obrigatório ausente, tipo/formato inválido, valor fora da faixa, referência incompatível, transição inválida ou parâmetro/corpo não aceito |
 | 422 | `INSUFFICIENT_STOCK` | Venda ou ajuste de estoque deixaria o saldo negativo |
 | 422 | `INVALID_STATUS_TRANSITION` | Transição de status de agendamento não permitida |
 | 422 | `INACTIVE_REFERENCE` | Tutor, pet, serviço, produto ou profissional inativo usado em nova operação |
 | 422 | `SERVICE_ALREADY_SOLD` | Agendamento concluído já incluído em outra venda com status `finalizada` |
-| 422 | `INVALID_PERIOD` | `start_date` posterior a `end_date` no resumo financeiro |
+| 422 | `INVALID_PERIOD` | `start_date` posterior a `end_date` na listagem ou no resumo financeiro |
 
 Referências para registros inexistentes ou de outro tenant, em path ou no corpo, retornam
 `404 NOT_FOUND` com mensagem genérica em pt-BR. Registros existentes no tenant, porém inativos
@@ -517,7 +518,8 @@ Regras:
 - Criação/edição valida SKU único por tenant (`409 SKU_ALREADY_EXISTS`), preço >= 0, estoque
   mínimo >= 0. `stock_quantity` inicial é definido somente na criação (padrão 0); `PATCH` não pode
   alterar diretamente o estoque. Alterações posteriores ocorrem apenas via movimentações ou
-  vendas/cancelamentos.
+  vendas/cancelamentos. No `PATCH`, `sku` pode ser omitido ou enviado como `null`/vazio para
+  limpar o valor.
 - `include_inactive=true` na listagem é permitido somente ao Admin (Atendente recebe `403`);
   consulta por ID pode resolver produto inativo para leitura/histórico. Produtos inativos não são
   aceitos em novas vendas nem em novas movimentações manuais (`422 INACTIVE_REFERENCE`).
@@ -576,7 +578,9 @@ Regras:
 
 ### `POST /api/v1/sales/{sale_id}/cancel`
 - Papéis: Admin somente (Atendente/Profissional recebem `403 FORBIDDEN`).
-- Requisição: sem corpo e sem opção de cancelamento parcial; corpo malformado é rejeitado.
+- Requisição: sem corpo e sem opção de cancelamento parcial. Corpo JSON malformado retorna `400
+  BAD_REQUEST`; qualquer corpo JSON, inclusive `{}`, ou parâmetro de query adicional retorna `422
+  VALIDATION_ERROR`.
 - Comportamento (uma única transação): bloqueia a venda e os produtos referenciados; exige venda
   do tenant e `status = "finalizada"`; altera status para `cancelada`, grava `cancelled_at` e
   `cancelled_by_user_id`; para cada item de produto cria movimentação `sale_return` e devolve a
@@ -589,11 +593,14 @@ Regras:
 ## Endpoints Financeiros (somente Admin)
 
 ### `POST /api/v1/financial/expenses`
-- Requisição: `{"description": "Energia elétrica", "category": "Utilidades", "amount": "240.00", "date": "2026-12-25"}`
+- Requisição: `{"description": "Energia elétrica", "category": "Utilidades", "amount": "240.00", "date": "2026-12-25"}`.
+  `description` (até 255 caracteres) e `category` (até 80 caracteres) são obrigatórios e não
+  vazios; campos extras são rejeitados.
 - `amount` é string decimal > 0 com duas casas; `date` é data local do negócio, convertida para
   `occurred_at` à meia-noite local do fuso do tenant e armazenada em UTC.
 - Resposta: `201 FinancialEntry` (`entry_type = "expense"`).
-- Erros: validação retorna `422`; não há endpoints de edição/exclusão no MVP (`405`).
+- Erros: validação retorna `422 VALIDATION_ERROR`; não há endpoints de edição/exclusão no MVP
+  (`PATCH`/`DELETE` em `/api/v1/financial/expenses` retornam `405 METHOD_NOT_ALLOWED`).
 
 ### `GET /api/v1/financial/entries`
 - Query: `start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` (ambas obrigatórias, datas locais inclusivas

@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: petshop
       POSTGRES_DB: petshop
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - petshop_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -28,6 +28,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
 
 volumes:
   petshop_pgdata:

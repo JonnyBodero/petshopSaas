@@ -220,9 +220,9 @@
 
 **Propósito**: validação final de documentação, qualidade, testes completos e roteiro ponta a ponta.
 
-- [ ] T099 [P] Revisar e alinhar a documentação em pt-BR (`specs/001-petshop-saas-mvp/quickstart.md`, `specs/001-petshop-saas-mvp/contracts/api.md` e `specs/001-petshop-saas-mvp/data-model.md`) com os nomes finais de comandos, rotas, schemas e códigos de erro implementados, atualizando os arquivos se houver divergência de contrato.
-- [ ] T100 Executar a validação de qualidade em `backend/` com `uv run ruff check app tests`, `uv run mypy app` e `uv run pytest` contra PostgreSQL real via `TEST_DATABASE_URL`; corrigir falhas de lint, tipagem, testes ou contrato nos arquivos de `backend/app/` e `backend/tests/` até todas as suítes `unit`, `integration` e `security` passarem, sem `float` para dinheiro e sem stack traces nas respostas.
-- [ ] T101 Executar o roteiro ponta a ponta de `specs/001-petshop-saas-mvp/quickstart.md` com `docker compose up --build -d` e os cenários das cinco histórias; confirmar `/health`, migrations Alembic, isolamento entre dois tenants, concorrência de agenda/PDV/cancelamento, cálculos financeiros e mensagens pt-BR; corrigir divergências em `docker-compose.yml`, `backend/app/`, `backend/tests/` ou documentação e repetir a validação até o roteiro passar por completo.
+- [X] T099 [P] Revisar e alinhar a documentação em pt-BR (`specs/001-petshop-saas-mvp/quickstart.md`, `specs/001-petshop-saas-mvp/contracts/api.md` e `specs/001-petshop-saas-mvp/data-model.md`) com os nomes finais de comandos, rotas, schemas e códigos de erro implementados, atualizando os arquivos se houver divergência de contrato.
+- [X] T100 Executar a validação de qualidade em `backend/` com `uv run ruff check app tests`, `uv run mypy app` e `uv run pytest` contra PostgreSQL real via `TEST_DATABASE_URL`; corrigir falhas de lint, tipagem, testes ou contrato nos arquivos de `backend/app/` e `backend/tests/` até todas as suítes `unit`, `integration` e `security` passarem, sem `float` para dinheiro e sem stack traces nas respostas.
+- [X] T101 Executar o roteiro ponta a ponta de `specs/001-petshop-saas-mvp/quickstart.md` com `docker compose up --build -d` e os cenários das cinco histórias; confirmar `/health`, migrations Alembic, isolamento entre dois tenants, concorrência de agenda/PDV/cancelamento, cálculos financeiros e mensagens pt-BR; corrigir divergências em `docker-compose.yml`, `backend/app/`, `backend/tests/` ou documentação e repetir a validação até o roteiro passar por completo.
 
 ---
 

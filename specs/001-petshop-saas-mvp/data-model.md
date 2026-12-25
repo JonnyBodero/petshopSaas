@@ -245,7 +245,7 @@ Tabela: `stock_movements`
 | `quantity_delta` | `INTEGER` | NOT NULL, CHECK <> 0 (positivo aumenta, negativo diminui) |
 | `balance_after` | `INTEGER` | NOT NULL, CHECK >= 0 |
 | `reason` | `VARCHAR(255)` | NULL; obrigatório no service para `entry`/`adjustment` manuais |
-| `sale_id` | `UUID` | NULL, FK composta `(tenant_id, sale_id)` -> `sales(tenant_id, id)`; obrigatório para `sale_out`/`sale_return` |
+| `sale_id` | `UUID` | NULL no banco, FK composta `(tenant_id, sale_id)` -> `sales(tenant_id, id)`; o service preenche em `sale_out`/`sale_return` |
 | `created_by_user_id` | `UUID` | NOT NULL, FK composta `(tenant_id, created_by_user_id)` -> `users(tenant_id, id)` |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL, UTC |
 
@@ -289,7 +289,8 @@ Constraints / índices:
 - `pet_id` exige `tutor_id`, e o pet deve pertencer a esse tutor (validação no service). Itens de
   serviço herdam tutor/pet do próprio agendamento para fins de histórico; se a venda informar
   `tutor_id`/`pet_id` e contiver itens de serviço, todos os agendamentos devem pertencer a esse
-  par. Se o cabeçalho não for informado e houver serviços de pets/tutores diferentes, o cabeçalho
+  par. Se o cabeçalho não for informado, o service herda o tutor e o pet comuns quando todos os
+  agendamentos de serviço compartilham o mesmo tutor/pet; havendo tutores diferentes, o cabeçalho
   fica nulo e cada item é resolvido pelo seu `appointment_id`.
 
 Transições de estado:

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
+from datetime import date as DateType
 from uuid import UUID
 
 from pydantic import field_validator
@@ -42,7 +43,7 @@ class AppointmentStatusUpdateRequest(RequestModel):
 
 @dataclass(frozen=True)
 class AppointmentFilters:
-    date: date | None = None
+    date: DateType | None = None
     professional_id: UUID | None = None
     status: AppointmentStatus | None = None
     limit: int = 50

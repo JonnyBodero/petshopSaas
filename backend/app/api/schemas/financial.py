@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date
+from datetime import date as DateType
 from uuid import UUID
 
 from pydantic import Field, field_validator
@@ -25,7 +25,7 @@ class ExpenseCreateRequest(RequestModel):
     description: str = Field(max_length=255)
     category: str = Field(max_length=80)
     amount: PositiveMoney
-    date: date
+    date: DateType
 
     @field_validator("description")
     @classmethod
@@ -60,8 +60,8 @@ FinancialEntryListResponse = PaginatedResponse[FinancialEntryResponse]
 
 
 class FinancialSummaryResponse(ResponseModel):
-    start_date: date
-    end_date: date
+    start_date: DateType
+    end_date: DateType
     total_revenue: Money
     total_expense: Money
     balance: Money
@@ -69,8 +69,8 @@ class FinancialSummaryResponse(ResponseModel):
 
 @dataclass(frozen=True)
 class FinancialFilters:
-    start_date: date
-    end_date: date
+    start_date: DateType
+    end_date: DateType
     entry_type: FinancialEntryType | None = None
     limit: int = 50
     offset: int = 0

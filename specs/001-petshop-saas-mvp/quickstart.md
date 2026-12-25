@@ -12,7 +12,8 @@ pertence a `tasks.md` e ao código-fonte.
 - `uv` 0.4+ (necessário para comandos locais de desenvolvimento/teste; opcional se tudo rodar
   dentro do contêiner da API).
 - `curl` e, opcionalmente, `jq`.
-- Portas locais livres `8000` (API) e `5432` (PostgreSQL).
+- Portas locais livres `8000` (API) e `5432` (PostgreSQL), ou outra porta definida em
+  `POSTGRES_PORT` no `.env` caso `5432` já esteja em uso.
 
 ## Configuração do Ambiente
 
@@ -34,7 +35,9 @@ estas são o contrato mínimo):
 
 O `.env` é ignorado pelo versionamento; `.env.example` contém apenas placeholders sem segredos
 reais. Configurações são carregadas por `pydantic-settings`; a aplicação valida o tamanho mínimo
-do segredo JWT e falha na inicialização se ele estiver inválido.
+do segredo JWT e falha na inicialização se ele estiver inválido. Se a porta local `5432` estiver
+ocupada, adicione `POSTGRES_PORT=5433` ao `.env`; dentro da rede do Compose o banco continua em
+`db:5432`.
 
 ## Executar a Aplicação
 
@@ -45,8 +48,8 @@ curl -fsS http://localhost:8000/health
 # Esperado: {"status":"ok"}
 ```
 
-O entrypoint da API aplica as migrations Alembic com `uv run alembic upgrade head` antes de
-iniciar o Uvicorn. Para aplicar migrations manualmente:
+O comando de inicialização do contêiner da API aplica as migrations Alembic com
+`uv run alembic upgrade head` antes de iniciar o Uvicorn. Para aplicar migrations manualmente:
 
 ```bash
 docker compose exec api uv run alembic upgrade head
@@ -133,7 +136,8 @@ TOKEN_A=$(curl -sS -X POST "$BASE/api/v1/auth/login" \
    são rejeitados em novos agendamentos/vendas (`422 INACTIVE_REFERENCE`), mas continuam
    resolvíveis em históricos e detalhes de vendas antigas. Reative-os e confirme o retorno às
    listagens ativas.
-6. Tente exclusão física (`DELETE`) -> não suportado (`405`); os registros permanecem.
+6. Tente exclusão física (`DELETE`) nos endpoints de recurso existentes (ex.: usuários, tutores,
+   pets, serviços e produtos) -> não suportado (`405`); os registros permanecem.
 
 ### 3. Tutores, Pets, Busca e Histórico (SC-002, FR-010–FR-013)
 
@@ -195,8 +199,10 @@ TOKEN_A=$(curl -sS -X POST "$BASE/api/v1/auth/login" \
 
 ### 6. Cancelamento de Venda e Estorno (SC-009, FR-036)
 
-1. Como Admin, `POST /api/v1/sales/{sale_id}/cancel` -> `200`, `status: "cancelada"`,
-   `cancelled_at` e `cancelled_by_user_id` preenchidos; os itens originais permanecem.
+1. Como Admin, `POST /api/v1/sales/{sale_id}/cancel` sem corpo -> `200`, `status: "cancelada"`,
+   `cancelled_at` e `cancelled_by_user_id` preenchidos; os itens originais permanecem. Corpo JSON
+   malformado retorna `400 BAD_REQUEST`; corpo JSON (inclusive `{}`) ou query adicional retorna
+   `422 VALIDATION_ERROR`, sem alterar a venda.
 2. O estoque dos produtos volta à quantidade anterior à venda; uma movimentação `sale_return`
    registra o delta positivo; um lançamento `reversal` igual ao total da venda é vinculado à venda
    original.

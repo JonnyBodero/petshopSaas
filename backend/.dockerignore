@@ -10,6 +10,5 @@
 .mypy_cache
 .coverage
 htmlcov
-tests
 .opencode
 .specify
