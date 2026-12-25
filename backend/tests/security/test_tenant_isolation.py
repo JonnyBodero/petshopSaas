@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.core.security import create_access_token
-from app.models import Tenant, User
+from app.models import Pet, Tenant, Tutor, User
 
 SEED_PASSWORD = "SenhaForte123!"
 
@@ -36,6 +36,78 @@ def _user_payload(**overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+def _tutor_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Tutor RBAC",
+        "phone": "+5511999999999",
+        "email": "tutor.rbac@example.com",
+        "notes": "Notas do tutor",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _pet_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Pet RBAC",
+        "species": "cachorro",
+        "breed": "SRD",
+        "size": "medium",
+        "birth_date": "2022-05-10",
+        "weight_kg": "12.50",
+        "health_notes": "Sem observações",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _create_tutor_resource(client, headers, **overrides: object) -> dict[str, Any]:
+    response = client.post("/api/v1/tutors", headers=headers, json=_tutor_payload(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _create_pet_resource(client, headers, tutor_id: str, **overrides: object) -> dict[str, Any]:
+    response = client.post(
+        f"/api/v1/tutors/{tutor_id}/pets",
+        headers=headers,
+        json=_pet_payload(**overrides),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _snapshot_tutor_and_pet(
+    db_session, tutor_id: uuid.UUID, pet_id: uuid.UUID
+) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    db_session.expire_all()
+    tutor = db_session.get(Tutor, tutor_id)
+    pet = db_session.get(Pet, pet_id)
+    assert tutor is not None and pet is not None
+    return (
+        (
+            tutor.tenant_id,
+            tutor.name,
+            tutor.phone,
+            tutor.email,
+            tutor.notes,
+            tutor.is_active,
+        ),
+        (
+            pet.tenant_id,
+            pet.tutor_id,
+            pet.name,
+            pet.species,
+            pet.breed,
+            pet.size,
+            pet.birth_date,
+            pet.weight_kg,
+            pet.health_notes,
+            pet.is_active,
+        ),
+    )
 
 
 def _snapshot_users(db_session, tenant_id: uuid.UUID) -> dict[uuid.UUID, tuple[Any, ...]]:
@@ -282,6 +354,253 @@ class TestTenantIsolationUsers:
         assert tenant_a_after is not None and tenant_b_after is not None
         assert tenant_a_after.name == "Alfa Atualizado"
         assert (tenant_b_after.name, tenant_b_after.timezone) == b_snapshot
+
+
+class TestTutorPetIsolation:
+    def test_foreign_tenant_tutor_and_pet_ids_return_404_without_changing_data(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        a_headers = auth_headers(seed.users["a_attendant"])
+        b_headers = auth_headers(seed.users["b_admin"])
+
+        tutor_b = _create_tutor_resource(
+            client, b_headers, name="Tutor Beta Secreto", email="tutor.beta@example.com"
+        )
+        pet_b = _create_pet_resource(client, b_headers, tutor_b["id"], name="Pet Beta Secreto")
+        tutor_a = _create_tutor_resource(
+            client, a_headers, name="Tutor Alfa Seguro", email="tutor.alfa@example.com"
+        )
+        pet_a = _create_pet_resource(client, a_headers, tutor_a["id"], name="Pet Alfa Seguro")
+        tutor_b_id = uuid.UUID(tutor_b["id"])
+        pet_b_id = uuid.UUID(pet_b["id"])
+        tutor_a_id = uuid.UUID(tutor_a["id"])
+        pet_a_id = uuid.UUID(pet_a["id"])
+        b_before = _snapshot_tutor_and_pet(db_session, tutor_b_id, pet_b_id)
+        a_before = _snapshot_tutor_and_pet(db_session, tutor_a_id, pet_a_id)
+
+        a_on_b_operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", f"/api/v1/tutors/{tutor_b['id']}", None),
+            ("PATCH", f"/api/v1/tutors/{tutor_b['id']}", {"name": "Invasor"}),
+            ("POST", f"/api/v1/tutors/{tutor_b['id']}/deactivate", None),
+            ("POST", f"/api/v1/tutors/{tutor_b['id']}/reactivate", None),
+            ("GET", f"/api/v1/tutors/{tutor_b['id']}/history", None),
+            (
+                "POST",
+                f"/api/v1/tutors/{tutor_b['id']}/pets",
+                _pet_payload(name="Pet Invasor"),
+            ),
+            ("GET", f"/api/v1/tutors/{tutor_b['id']}/pets", None),
+            ("GET", f"/api/v1/pets/{pet_b['id']}", None),
+            ("PATCH", f"/api/v1/pets/{pet_b['id']}", {"name": "Pet Invasor"}),
+            ("POST", f"/api/v1/pets/{pet_b['id']}/deactivate", None),
+            ("POST", f"/api/v1/pets/{pet_b['id']}/reactivate", None),
+            ("GET", f"/api/v1/pets/{pet_b['id']}/history", None),
+        ]
+        for method, path, payload in a_on_b_operations:
+            kwargs: dict[str, Any] = {"headers": a_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            for foreign_value in (
+                "Tutor Beta Secreto",
+                "Pet Beta Secreto",
+                "tutor.beta@example.com",
+            ):
+                assert foreign_value not in response.text
+            _assert_no_internal_details(response)
+
+        b_on_a_operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", f"/api/v1/tutors/{tutor_a['id']}", None),
+            ("PATCH", f"/api/v1/tutors/{tutor_a['id']}", {"name": "Invasor B"}),
+            ("POST", f"/api/v1/tutors/{tutor_a['id']}/deactivate", None),
+            ("POST", f"/api/v1/tutors/{tutor_a['id']}/reactivate", None),
+            ("GET", f"/api/v1/tutors/{tutor_a['id']}/history", None),
+            (
+                "POST",
+                f"/api/v1/tutors/{tutor_a['id']}/pets",
+                _pet_payload(name="Pet Invasor B"),
+            ),
+            ("GET", f"/api/v1/tutors/{tutor_a['id']}/pets", None),
+            ("GET", f"/api/v1/pets/{pet_a['id']}", None),
+            ("PATCH", f"/api/v1/pets/{pet_a['id']}", {"name": "Pet Invasor B"}),
+            ("POST", f"/api/v1/pets/{pet_a['id']}/deactivate", None),
+            ("POST", f"/api/v1/pets/{pet_a['id']}/reactivate", None),
+            ("GET", f"/api/v1/pets/{pet_a['id']}/history", None),
+        ]
+        for method, path, payload in b_on_a_operations:
+            kwargs = {"headers": b_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            _assert_error(response, 404, "NOT_FOUND")
+            _assert_no_internal_details(response)
+
+        assert _snapshot_tutor_and_pet(db_session, tutor_b_id, pet_b_id) == b_before
+        assert _snapshot_tutor_and_pet(db_session, tutor_a_id, pet_a_id) == a_before
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(Tutor)) == 2
+        assert db_session.scalar(select(func.count()).select_from(Pet)) == 2
+
+    def test_tutor_listing_search_and_nested_pets_are_scoped_to_tenant(
+        self, client, seed, auth_headers
+    ) -> None:
+        a_headers = auth_headers(seed.users["a_attendant"])
+        b_headers = auth_headers(seed.users["b_attendant"])
+        tutor_a = _create_tutor_resource(
+            client,
+            a_headers,
+            name="Busca Alfa",
+            phone="+5511911111111",
+            email="busca.alfa@example.com",
+        )
+        tutor_b = _create_tutor_resource(
+            client,
+            b_headers,
+            name="Busca Beta",
+            phone="+5511922222222",
+            email="busca.beta@example.com",
+        )
+        pet_a = _create_pet_resource(client, a_headers, tutor_a["id"], name="Pet Busca Alfa")
+        _create_pet_resource(client, b_headers, tutor_b["id"], name="Pet Busca Beta")
+
+        deactivate_b = client.post(f"/api/v1/tutors/{tutor_b['id']}/deactivate", headers=b_headers)
+        assert deactivate_b.status_code == 200, deactivate_b.text
+
+        a_default = client.get("/api/v1/tutors", headers=a_headers)
+        assert a_default.status_code == 200, a_default.text
+        assert a_default.json()["total"] == 1
+        assert [item["id"] for item in a_default.json()["items"]] == [tutor_a["id"]]
+
+        a_all = client.get("/api/v1/tutors?include_inactive=true", headers=a_headers)
+        assert a_all.status_code == 200, a_all.text
+        assert a_all.json()["total"] == 1
+        assert [item["id"] for item in a_all.json()["items"]] == [tutor_a["id"]]
+        for foreign_text in (
+            "Busca Beta",
+            "busca.beta@example.com",
+            "+5511922222222",
+            tutor_b["id"],
+        ):
+            assert foreign_text not in a_all.text
+
+        for query in ("busca", "ALFA", "alfa@example", "+5511911"):
+            found = client.get("/api/v1/tutors", headers=a_headers, params={"q": query})
+            assert found.status_code == 200, found.text
+            assert found.json()["total"] == 1
+            assert [item["id"] for item in found.json()["items"]] == [tutor_a["id"]]
+
+        for query in ("beta", "beta@example", "+5511922"):
+            missing = client.get(
+                "/api/v1/tutors",
+                headers=a_headers,
+                params={"q": query, "include_inactive": "true"},
+            )
+            assert missing.status_code == 200, missing.text
+            assert missing.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+        b_all = client.get("/api/v1/tutors?include_inactive=true", headers=b_headers)
+        assert b_all.status_code == 200, b_all.text
+        assert b_all.json()["total"] == 1
+        assert [item["id"] for item in b_all.json()["items"]] == [tutor_b["id"]]
+
+        a_pets = client.get(f"/api/v1/tutors/{tutor_a['id']}/pets", headers=a_headers)
+        assert a_pets.status_code == 200, a_pets.text
+        assert a_pets.json()["total"] == 1
+        assert [item["id"] for item in a_pets.json()["items"]] == [pet_a["id"]]
+        assert "Pet Busca Beta" not in a_pets.text
+
+        cross_pets = client.get(f"/api/v1/tutors/{tutor_b['id']}/pets", headers=a_headers)
+        _assert_error(cross_pets, 404, "NOT_FOUND")
+
+    def test_professional_receives_403_on_tutor_and_pet_routes_while_attendant_is_allowed(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        attendant_headers = auth_headers(seed.users["a_attendant"])
+        professional_headers = auth_headers(seed.users["a_professional"])
+
+        tutor = _create_tutor_resource(
+            client, attendant_headers, name="Tutor RBAC", email="tutor.rbac@example.com"
+        )
+        pet = _create_pet_resource(client, attendant_headers, tutor["id"], name="Pet RBAC")
+        extra_pet = _create_pet_resource(
+            client, attendant_headers, tutor["id"], name="Pet RBAC Extra"
+        )
+        assert extra_pet["tutor_id"] == tutor["id"]
+
+        allowed_operations: list[tuple[str, str, dict[str, object] | None, int]] = [
+            ("GET", "/api/v1/tutors", None, 200),
+            ("GET", f"/api/v1/tutors/{tutor['id']}", None, 200),
+            (
+                "PATCH",
+                f"/api/v1/tutors/{tutor['id']}",
+                {"notes": "Atualizado pelo Atendente"},
+                200,
+            ),
+            ("GET", f"/api/v1/tutors/{tutor['id']}/history", None, 200),
+            ("GET", f"/api/v1/tutors/{tutor['id']}/pets", None, 200),
+            ("GET", f"/api/v1/pets/{pet['id']}", None, 200),
+            (
+                "PATCH",
+                f"/api/v1/pets/{pet['id']}",
+                {"health_notes": "Atualizado pelo Atendente"},
+                200,
+            ),
+            ("GET", f"/api/v1/pets/{pet['id']}/history", None, 200),
+            ("POST", f"/api/v1/tutors/{tutor['id']}/deactivate", None, 200),
+            ("POST", f"/api/v1/tutors/{tutor['id']}/reactivate", None, 200),
+            ("POST", f"/api/v1/pets/{pet['id']}/deactivate", None, 200),
+            ("POST", f"/api/v1/pets/{pet['id']}/reactivate", None, 200),
+        ]
+        for method, path, payload, expected_status in allowed_operations:
+            kwargs: dict[str, Any] = {"headers": attendant_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            assert response.status_code == expected_status, response.text
+
+        tutor_id = uuid.UUID(tutor["id"])
+        pet_id = uuid.UUID(pet["id"])
+        before = _snapshot_tutor_and_pet(db_session, tutor_id, pet_id)
+
+        forbidden_operations: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", "/api/v1/tutors", None),
+            (
+                "POST",
+                "/api/v1/tutors",
+                _tutor_payload(name="Tutor Proibido", email="proibido@example.com"),
+            ),
+            ("GET", f"/api/v1/tutors/{tutor['id']}", None),
+            ("PATCH", f"/api/v1/tutors/{tutor['id']}", {"name": "Nome Proibido"}),
+            ("POST", f"/api/v1/tutors/{tutor['id']}/deactivate", None),
+            ("POST", f"/api/v1/tutors/{tutor['id']}/reactivate", None),
+            ("GET", f"/api/v1/tutors/{tutor['id']}/history", None),
+            (
+                "POST",
+                f"/api/v1/tutors/{tutor['id']}/pets",
+                _pet_payload(name="Pet Proibido"),
+            ),
+            ("GET", f"/api/v1/tutors/{tutor['id']}/pets", None),
+            ("GET", f"/api/v1/pets/{pet['id']}", None),
+            ("PATCH", f"/api/v1/pets/{pet['id']}", {"name": "Pet Proibido"}),
+            ("POST", f"/api/v1/pets/{pet['id']}/deactivate", None),
+            ("POST", f"/api/v1/pets/{pet['id']}/reactivate", None),
+            ("GET", f"/api/v1/pets/{pet['id']}/history", None),
+        ]
+        for method, path, payload in forbidden_operations:
+            kwargs = {"headers": professional_headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        assert _snapshot_tutor_and_pet(db_session, tutor_id, pet_id) == before
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(Tutor)) == 1
+        assert db_session.scalar(select(func.count()).select_from(Pet)) == 2
 
 
 class TestAdminRbac:
@@ -623,6 +942,10 @@ class TestJwtAndSessionSecurity:
             ("GET", "/api/v1/tenant", None),
             ("PATCH", "/api/v1/tenant", {"name": "Bloqueado"}),
             ("GET", "/api/v1/users", None),
+            ("GET", "/api/v1/tutors", None),
+            ("POST", "/api/v1/tutors", _tutor_payload()),
+            ("GET", f"/api/v1/tutors/{uuid.uuid4()}/history", None),
+            ("GET", f"/api/v1/pets/{uuid.uuid4()}", None),
             (
                 "POST",
                 "/api/v1/users",
