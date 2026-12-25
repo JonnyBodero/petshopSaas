@@ -16,7 +16,19 @@ from sqlalchemy import func, select
 
 from app.core.security import create_access_token
 from app.core.time import today_in_timezone
-from app.models import Appointment, Pet, Service, Tenant, Tutor, User
+from app.models import (
+    Appointment,
+    FinancialEntry,
+    Pet,
+    Product,
+    Sale,
+    SaleItem,
+    Service,
+    StockMovement,
+    Tenant,
+    Tutor,
+    User,
+)
 
 SEED_PASSWORD = "SenhaForte123!"
 
@@ -1674,3 +1686,531 @@ class TestJwtAndSessionSecurity:
         public_health = client.get("/health", headers=token_headers)
         assert public_health.status_code == 200
         assert public_health.json() == {"status": "ok"}
+
+
+def _us4_product_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "name": "Produto Isolamento",
+        "sku": f"ISO-{uuid.uuid4().hex[:8]}",
+        "category": "Rações",
+        "price": "19.90",
+        "stock_quantity": 4,
+        "minimum_stock": 1,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _us4_create_product(client, headers, **overrides: object) -> dict[str, Any]:
+    response = client.post(
+        "/api/v1/products", headers=headers, json=_us4_product_payload(**overrides)
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _us4_completed_appointment(
+    client,
+    headers,
+    tutor_id: str,
+    pet_id: str,
+    service_id: str,
+    professional_id: str | uuid.UUID,
+    start_at: str,
+) -> dict[str, Any]:
+    appointment = _create_appointment_resource(
+        client,
+        headers,
+        tutor_id,
+        pet_id,
+        service_id,
+        professional_id,
+        start_at=start_at,
+    )
+    for target in ("em_atendimento", "concluido"):
+        transition = client.patch(
+            f"/api/v1/appointments/{appointment['id']}/status",
+            headers=headers,
+            json={"status": target},
+        )
+        assert transition.status_code == 200, transition.text
+        appointment = transition.json()
+    return appointment
+
+
+def _us4_created_completed_appointment(
+    client,
+    headers,
+    service_id: str,
+    professional_id: str | uuid.UUID,
+    start_at: str,
+    *,
+    tutor_name: str = "Tutor Isolamento",
+    pet_name: str = "Pet Isolamento",
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    tutor = _create_tutor_resource(
+        client,
+        headers,
+        name=tutor_name,
+        email=f"tutor.{uuid.uuid4().hex[:8]}@example.com",
+    )
+    pet = _create_pet_resource(client, headers, tutor["id"], name=pet_name)
+    appointment = _us4_completed_appointment(
+        client,
+        headers,
+        tutor["id"],
+        pet["id"],
+        service_id,
+        professional_id,
+        start_at,
+    )
+    return tutor, pet, appointment
+
+
+def _us4_create_sale(client, headers, payload: dict[str, object]) -> dict[str, Any]:
+    response = client.post("/api/v1/sales", headers=headers, json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+class TestProductStockSaleIsolation:
+    def test_foreign_tenant_product_stock_sale_and_cancel_ids_return_404(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        admin_b = auth_headers(seed.users["b_admin"])
+
+        b_product = _us4_create_product(
+            client,
+            admin_b,
+            name="Produto Secreto B",
+            sku="SECRET-B-1",
+            price="25.00",
+            stock_quantity=4,
+        )
+        b_service = _create_service_resource(client, admin_b, name="Serviço Secreto B")
+        b_tutor, b_pet, b_appointment = _us4_created_completed_appointment(
+            client,
+            admin_b,
+            b_service["id"],
+            seed.users["b_professional"].id,
+            "2030-09-01T09:00:00-03:00",
+            tutor_name="Tutor Secreto B",
+            pet_name="Pet Secreto B",
+        )
+        b_sale = _us4_create_sale(
+            client,
+            admin_b,
+            {
+                "payment_method": "pix",
+                "items": [
+                    {
+                        "item_type": "product",
+                        "product_id": b_product["id"],
+                        "quantity": 1,
+                    }
+                ],
+            },
+        )
+        a_product = _us4_create_product(
+            client, admin_a, name="Produto Público A", sku="PUBLIC-A-1", stock_quantity=3
+        )
+
+        db_session.expire_all()
+        b_product_before = db_session.get(Product, uuid.UUID(b_product["id"]))
+        b_sale_before = db_session.get(Sale, uuid.UUID(b_sale["id"]))
+        assert b_product_before is not None and b_sale_before is not None
+        product_snapshot = (
+            b_product_before.tenant_id,
+            b_product_before.name,
+            b_product_before.sku,
+            b_product_before.category,
+            b_product_before.price,
+            b_product_before.stock_quantity,
+            b_product_before.minimum_stock,
+            b_product_before.is_active,
+            b_product_before.updated_at,
+        )
+        sale_snapshot = (
+            b_sale_before.tenant_id,
+            b_sale_before.tutor_id,
+            b_sale_before.pet_id,
+            b_sale_before.payment_method,
+            b_sale_before.total_amount,
+            b_sale_before.status,
+            b_sale_before.created_by_user_id,
+            b_sale_before.created_at,
+            b_sale_before.cancelled_at,
+            b_sale_before.cancelled_by_user_id,
+            b_sale_before.updated_at,
+        )
+        assert b_product_before.stock_quantity == 3
+        assert b_sale_before.status == "finalizada"
+        db_session.expire_all()
+        counts_before = (
+            db_session.scalar(select(func.count()).select_from(Product)),
+            db_session.scalar(select(func.count()).select_from(Sale)),
+            db_session.scalar(select(func.count()).select_from(SaleItem)),
+            db_session.scalar(select(func.count()).select_from(StockMovement)),
+            db_session.scalar(select(func.count()).select_from(FinancialEntry)),
+        )
+        assert counts_before == (2, 1, 1, 1, 1)
+
+        operations: list[tuple[dict[str, str], str, str, dict[str, object] | None]] = [
+            (admin_a, "GET", f"/api/v1/products/{b_product['id']}", None),
+            (
+                admin_a,
+                "PATCH",
+                f"/api/v1/products/{b_product['id']}",
+                {"name": "Produto Invadido", "price": "1.00"},
+            ),
+            (admin_a, "POST", f"/api/v1/products/{b_product['id']}/deactivate", None),
+            (admin_a, "POST", f"/api/v1/products/{b_product['id']}/reactivate", None),
+            (attendant_a, "GET", f"/api/v1/products/{b_product['id']}", None),
+            (admin_a, "GET", f"/api/v1/products/{b_product['id']}/stock-movements", None),
+            (
+                admin_a,
+                "POST",
+                f"/api/v1/products/{b_product['id']}/stock-movements",
+                {"movement_type": "entry", "quantity_delta": 5, "reason": "Invasão"},
+            ),
+            (admin_a, "GET", f"/api/v1/sales/{b_sale['id']}", None),
+            (attendant_a, "GET", f"/api/v1/sales/{b_sale['id']}", None),
+            (admin_a, "POST", f"/api/v1/sales/{b_sale['id']}/cancel", None),
+            (
+                admin_a,
+                "POST",
+                "/api/v1/sales",
+                {
+                    "payment_method": "pix",
+                    "items": [
+                        {
+                            "item_type": "product",
+                            "product_id": b_product["id"],
+                            "quantity": 1,
+                        }
+                    ],
+                },
+            ),
+            (
+                admin_a,
+                "POST",
+                "/api/v1/sales",
+                {
+                    "payment_method": "pix",
+                    "items": [
+                        {
+                            "item_type": "service",
+                            "appointment_id": b_appointment["id"],
+                        }
+                    ],
+                },
+            ),
+            (
+                admin_a,
+                "POST",
+                "/api/v1/sales",
+                {
+                    "tutor_id": b_tutor["id"],
+                    "pet_id": b_pet["id"],
+                    "payment_method": "pix",
+                    "items": [
+                        {
+                            "item_type": "product",
+                            "product_id": a_product["id"],
+                            "quantity": 1,
+                        }
+                    ],
+                },
+            ),
+            (admin_b, "GET", f"/api/v1/products/{a_product['id']}", None),
+        ]
+        for headers, method, path, payload in operations:
+            kwargs: dict[str, Any] = {"headers": headers}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 404, "NOT_FOUND")
+            assert body["message"] == "Recurso não encontrado."
+            assert "Secreto" not in response.text
+            assert b_product["id"] not in response.text
+            _assert_no_internal_details(response)
+
+        db_session.expire_all()
+        b_product_after = db_session.get(Product, uuid.UUID(b_product["id"]))
+        b_sale_after = db_session.get(Sale, uuid.UUID(b_sale["id"]))
+        assert b_product_after is not None and b_sale_after is not None
+        assert (
+            b_product_after.tenant_id,
+            b_product_after.name,
+            b_product_after.sku,
+            b_product_after.category,
+            b_product_after.price,
+            b_product_after.stock_quantity,
+            b_product_after.minimum_stock,
+            b_product_after.is_active,
+            b_product_after.updated_at,
+        ) == product_snapshot
+        assert (
+            b_sale_after.tenant_id,
+            b_sale_after.tutor_id,
+            b_sale_after.pet_id,
+            b_sale_after.payment_method,
+            b_sale_after.total_amount,
+            b_sale_after.status,
+            b_sale_after.created_by_user_id,
+            b_sale_after.created_at,
+            b_sale_after.cancelled_at,
+            b_sale_after.cancelled_by_user_id,
+            b_sale_after.updated_at,
+        ) == sale_snapshot
+        db_session.expire_all()
+        counts_after = (
+            db_session.scalar(select(func.count()).select_from(Product)),
+            db_session.scalar(select(func.count()).select_from(Sale)),
+            db_session.scalar(select(func.count()).select_from(SaleItem)),
+            db_session.scalar(select(func.count()).select_from(StockMovement)),
+            db_session.scalar(select(func.count()).select_from(FinancialEntry)),
+        )
+        assert counts_after == counts_before
+
+        b_product_view = client.get(f"/api/v1/products/{b_product['id']}", headers=admin_b)
+        assert b_product_view.status_code == 200
+        assert b_product_view.json() == {**b_product, "stock_quantity": 3}
+        b_sale_view = client.get(f"/api/v1/sales/{b_sale['id']}", headers=admin_b)
+        assert b_sale_view.status_code == 200
+        assert b_sale_view.json() == b_sale
+
+    def test_product_listing_and_client_tenant_id_are_scoped_and_rejected(
+        self, client, seed, auth_headers
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        admin_b = auth_headers(seed.users["b_admin"])
+
+        a_first = _us4_create_product(client, admin_a, name="Produto Ativo A", sku="ISO-A-1")
+        a_second = _us4_create_product(client, admin_a, name="Produto Inativo A", sku="ISO-A-2")
+        deactivated = client.post(f"/api/v1/products/{a_second['id']}/deactivate", headers=admin_a)
+        assert deactivated.status_code == 200, deactivated.text
+        b_product = _us4_create_product(client, admin_b, name="Produto Ativo B", sku="ISO-B-1")
+
+        active_a = client.get("/api/v1/products", headers=admin_a)
+        assert active_a.status_code == 200, active_a.text
+        active_body = active_a.json()
+        assert active_body["total"] == 1
+        assert [item["id"] for item in active_body["items"]] == [a_first["id"]]
+        assert b_product["id"] not in active_a.text
+
+        attendant_active = client.get("/api/v1/products", headers=attendant_a)
+        assert attendant_active.status_code == 200, attendant_active.text
+        assert [item["id"] for item in attendant_active.json()["items"]] == [a_first["id"]]
+
+        full_a = client.get("/api/v1/products?include_inactive=true", headers=admin_a)
+        assert full_a.status_code == 200, full_a.text
+        full_body = full_a.json()
+        assert full_body["total"] == 2
+        assert {item["id"] for item in full_body["items"]} == {
+            a_first["id"],
+            a_second["id"],
+        }
+        assert b_product["id"] not in full_a.text
+
+        full_b = client.get("/api/v1/products?include_inactive=true", headers=admin_b)
+        assert full_b.status_code == 200, full_b.text
+        assert [item["id"] for item in full_b.json()["items"]] == [b_product["id"]]
+
+        foreign_tenant_id = str(seed.tenants["b"].id)
+        for response in (
+            client.get(f"/api/v1/products?tenant_id={foreign_tenant_id}", headers=admin_a),
+            client.get(
+                "/api/v1/products",
+                headers={**admin_a, "X-Tenant-Id": foreign_tenant_id},
+            ),
+            client.post(
+                "/api/v1/products",
+                headers=admin_a,
+                json=_us4_product_payload(name="Proibido", tenant_id=foreign_tenant_id),
+            ),
+            client.post(
+                "/api/v1/sales",
+                headers=admin_a,
+                json={
+                    "payment_method": "cash",
+                    "tenant_id": foreign_tenant_id,
+                    "items": [
+                        {
+                            "item_type": "product",
+                            "product_id": a_first["id"],
+                            "quantity": 1,
+                        }
+                    ],
+                },
+            ),
+        ):
+            body = _assert_error(response, 422, "VALIDATION_ERROR")
+            assert body["errors"]
+            assert foreign_tenant_id not in response.text
+            _assert_no_internal_details(response)
+
+        a_still = client.get(f"/api/v1/products/{a_first['id']}", headers=admin_a)
+        assert a_still.status_code == 200
+        assert a_still.json() == a_first
+
+    def test_us4_rbac_matrix_and_no_side_effects_for_forbidden_roles(
+        self, client, seed, auth_headers, db_session
+    ) -> None:
+        admin_a = auth_headers(seed.users["a_admin"])
+        attendant_a = auth_headers(seed.users["a_attendant"])
+        professional_a = auth_headers(seed.users["a_professional"])
+
+        product = _us4_create_product(
+            client,
+            admin_a,
+            name="Produto RBAC",
+            sku="ISO-RBAC-1",
+            price="30.00",
+            stock_quantity=5,
+        )
+        service = _create_service_resource(client, admin_a, name="Serviço RBAC")
+        _, _, appointment = _us4_created_completed_appointment(
+            client,
+            admin_a,
+            service["id"],
+            seed.users["a_professional"].id,
+            "2030-09-02T09:00:00-03:00",
+        )
+        sale = _us4_create_sale(
+            client,
+            attendant_a,
+            {
+                "payment_method": "pix",
+                "items": [
+                    {
+                        "item_type": "product",
+                        "product_id": product["id"],
+                        "quantity": 1,
+                    }
+                ],
+            },
+        )
+        cancel_url = f"/api/v1/sales/{sale['id']}/cancel"
+        product_url = f"/api/v1/products/{product['id']}"
+
+        attendant_forbidden: list[tuple[str, str, dict[str, object] | None]] = [
+            ("POST", "/api/v1/products", _us4_product_payload(name="Proibido")),
+            ("PATCH", product_url, {"name": "Proibido"}),
+            ("POST", f"{product_url}/deactivate", None),
+            ("POST", f"{product_url}/reactivate", None),
+            ("GET", f"{product_url}/stock-movements", None),
+            (
+                "POST",
+                f"{product_url}/stock-movements",
+                {"movement_type": "entry", "quantity_delta": 1, "reason": "Proibido"},
+            ),
+            ("GET", "/api/v1/products?include_inactive=true", None),
+            ("POST", cancel_url, None),
+        ]
+        for method, path, payload in attendant_forbidden:
+            kwargs: dict[str, Any] = {"headers": attendant_a}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        for path in (
+            "/api/v1/products",
+            product_url,
+            f"/api/v1/sales/{sale['id']}",
+        ):
+            response = client.get(path, headers=attendant_a)
+            assert response.status_code == 200, response.text
+
+        attendant_sale = client.post(
+            "/api/v1/sales",
+            headers=attendant_a,
+            json={
+                "payment_method": "cash",
+                "items": [
+                    {
+                        "item_type": "product",
+                        "product_id": product["id"],
+                        "quantity": 1,
+                    }
+                ],
+            },
+        )
+        assert attendant_sale.status_code == 201, attendant_sale.text
+        assert _db_product_stock_for_security(db_session, product["id"]) == 3
+
+        professional_forbidden: list[tuple[str, str, dict[str, object] | None]] = [
+            ("GET", "/api/v1/products", None),
+            ("GET", product_url, None),
+            ("POST", "/api/v1/products", _us4_product_payload(name="Proibido P")),
+            ("PATCH", product_url, {"name": "Proibido P"}),
+            ("POST", f"{product_url}/deactivate", None),
+            ("POST", f"{product_url}/reactivate", None),
+            ("GET", f"{product_url}/stock-movements", None),
+            (
+                "POST",
+                f"{product_url}/stock-movements",
+                {"movement_type": "entry", "quantity_delta": 1, "reason": "Proibido"},
+            ),
+            (
+                "POST",
+                "/api/v1/sales",
+                {
+                    "payment_method": "cash",
+                    "items": [
+                        {
+                            "item_type": "product",
+                            "product_id": product["id"],
+                            "quantity": 1,
+                        }
+                    ],
+                },
+            ),
+            ("GET", f"/api/v1/sales/{sale['id']}", None),
+            ("POST", cancel_url, None),
+        ]
+        for method, path, payload in professional_forbidden:
+            kwargs = {"headers": professional_a}
+            if payload is not None:
+                kwargs["json"] = payload
+            response = client.request(method, path, **kwargs)
+            body = _assert_error(response, 403, "FORBIDDEN")
+            assert body["message"] == "Você não tem permissão para esta operação."
+            _assert_no_internal_details(response)
+
+        db_session.expire_all()
+        product_after_forbidden = _db_product_stock_for_security(db_session, product["id"])
+        assert product_after_forbidden == 3
+        first_sale_db = db_session.get(Sale, uuid.UUID(sale["id"]))
+        assert first_sale_db is not None and first_sale_db.status == "finalizada"
+        assert db_session.scalar(select(func.count()).select_from(Sale)) == 2
+        assert db_session.scalar(select(func.count()).select_from(StockMovement)) == 2
+        assert db_session.scalar(select(func.count()).select_from(FinancialEntry)) == 2
+        second_sale_db = db_session.get(Sale, uuid.UUID(attendant_sale.json()["id"]))
+        assert second_sale_db is not None and second_sale_db.status == "finalizada"
+
+        cancelled = client.post(cancel_url, headers=admin_a)
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelada"
+        assert _db_product_stock_for_security(db_session, product["id"]) == 4
+        second_cancelled = client.post(
+            f"/api/v1/sales/{attendant_sale.json()['id']}/cancel", headers=admin_a
+        )
+        assert second_cancelled.status_code == 200, second_cancelled.text
+        assert _db_product_stock_for_security(db_session, product["id"]) == 5
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(StockMovement)) == 4
+        assert db_session.scalar(select(func.count()).select_from(FinancialEntry)) == 4
+
+
+def _db_product_stock_for_security(db_session, product_id: str) -> int:
+    db_session.expire_all()
+    product = db_session.get(Product, uuid.UUID(product_id))
+    assert product is not None
+    return product.stock_quantity

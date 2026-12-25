@@ -15,6 +15,21 @@ from app.repositories.base import BaseRepository
 class AppointmentRepository(BaseRepository[Appointment]):
     model = Appointment
 
+    def lock_by_ids(self, appointment_ids: list[uuid.UUID] | set[uuid.UUID]) -> list[Appointment]:
+        ordered_ids = sorted(set(appointment_ids))
+        if not ordered_ids:
+            return []
+        statement = (
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == self.tenant_id,
+                Appointment.id.in_(ordered_ids),
+            )
+            .order_by(Appointment.id.asc())
+            .with_for_update()
+        )
+        return list(self.db.scalars(statement).all())
+
     def create(
         self,
         *,
