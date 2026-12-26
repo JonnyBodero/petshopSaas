@@ -1,0 +1,148 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  /* Cores semânticas ligadas aos tokens Apple */
+  --color-page: var(--surface-page);
+  --color-card: var(--surface-card);
+  --color-input: var(--surface-input);
+  --color-elevated: var(--surface-elevated);
+  --color-inverse: var(--surface-inverse);
+  --color-overlay: var(--surface-overlay);
+  --color-pressed: var(--surface-pressed);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-tertiary: var(--text-tertiary);
+  --color-on-accent: var(--text-on-accent);
+  --color-on-inverse: var(--text-inverse);
+  --color-link: var(--text-link);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --color-line: var(--border-subtle);
+
+  /* Famílias tipográficas */
+  --font-sans: var(--font-text);
+  --font-heading: var(--font-display);
+  --font-code: var(--font-mono);
+
+  /* Escala tipográfica Apple */
+  --text-display: var(--text-display-size);
+  --text-display--line-height: var(--text-display-leading);
+  --text-display--letter-spacing: var(--text-display-tracking);
+  --text-display--font-weight: var(--text-display-weight);
+
+  --text-heading: var(--text-heading-size);
+  --text-heading--line-height: var(--text-heading-leading);
+  --text-heading--letter-spacing: var(--text-heading-tracking);
+  --text-heading--font-weight: var(--text-heading-weight);
+
+  --text-title: var(--text-title-size);
+  --text-title--line-height: var(--text-title-leading);
+  --text-title--letter-spacing: var(--text-title-tracking);
+  --text-title--font-weight: var(--text-title-weight);
+
+  --text-subtitle: var(--text-subtitle-size);
+  --text-subtitle--line-height: var(--text-subtitle-leading);
+  --text-subtitle--letter-spacing: var(--text-subtitle-tracking);
+  --text-subtitle--font-weight: var(--text-subtitle-weight);
+
+  --text-body: var(--text-body-size);
+  --text-body--line-height: var(--text-body-leading);
+  --text-body--letter-spacing: var(--text-body-tracking);
+  --text-body--font-weight: var(--text-body-weight);
+
+  --text-body-strong: var(--text-body-emphasis-size);
+  --text-body-strong--line-height: var(--text-body-emphasis-leading);
+  --text-body-strong--letter-spacing: var(--text-body-emphasis-tracking);
+  --text-body-strong--font-weight: var(--text-body-emphasis-weight);
+
+  --text-caption: var(--text-caption-size);
+  --text-caption--line-height: var(--text-caption-leading);
+  --text-caption--letter-spacing: var(--text-caption-tracking);
+  --text-caption--font-weight: var(--text-caption-weight);
+
+  --text-micro: var(--text-micro-size);
+  --text-micro--line-height: var(--text-micro-leading);
+  --text-micro--letter-spacing: var(--text-micro-tracking);
+  --text-micro--font-weight: var(--text-micro-weight);
+
+  --text-nano: var(--text-nano-size);
+  --text-nano--line-height: var(--text-nano-leading);
+  --text-nano--letter-spacing: var(--text-nano-tracking);
+  --text-nano--font-weight: var(--text-nano-weight);
+}
+
+@layer base {
+  html {
+    min-height: 100%;
+    overflow-x: hidden;
+    background-color: var(--surface-page);
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100dvh;
+    margin: 0;
+    overflow-x: hidden;
+    background-color: var(--surface-page);
+    color: var(--text-primary);
+    font-family: var(--font-text);
+    font-size: var(--text-body-size);
+    font-weight: var(--text-body-weight);
+    line-height: var(--text-body-leading);
+    letter-spacing: var(--text-body-tracking);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition:
+      background-color var(--duration-base) var(--ease-standard),
+      color var(--duration-base) var(--ease-standard);
+  }
+
+  #root {
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+
+  ::placeholder {
+    color: var(--text-tertiary);
+    opacity: 1;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-outline);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+    color: var(--text-primary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
