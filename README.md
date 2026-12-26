@@ -36,6 +36,8 @@ API REST multi-tenant para gestão completa de petshops, construída com **Pytho
 
 
 ### 1. Clonar o repositório
+```bash
 git clone https://github.com/JonnyBodero/petshopSaas.git
 cd petshopSaas
+```
 
