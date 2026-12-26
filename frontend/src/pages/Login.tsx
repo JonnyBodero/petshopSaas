@@ -4,7 +4,6 @@ import {
   ArrowRight,
   CalendarDays,
   ChartColumn,
-  CircleCheck,
   Eye,
   EyeOff,
   LoaderCircle,
@@ -16,11 +15,11 @@ import {
 } from 'lucide-react'
 import {
   loginRequest,
-  saveSession,
   type ApiErrorEnvelope,
   type LoginPayload,
 } from '../api/auth'
 import { ThemeToggle } from '../components/ThemeToggle'
+import { useAuth } from '../hooks/useAuth'
 
 interface FormErrors {
   email?: string
@@ -114,8 +113,8 @@ export function Login() {
   const [showPassword, setShowPassword] = useState(false)
   const [errors, setErrors] = useState<FormErrors>({})
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const { login } = useAuth()
 
   const inputClassName = (hasError: boolean) =>
     [
@@ -133,9 +132,6 @@ export function Login() {
     if (submitError) {
       setSubmitError(null)
     }
-    if (successMessage) {
-      setSuccessMessage(null)
-    }
   }
 
   function handlePasswordChange(event: ChangeEvent<HTMLInputElement>) {
@@ -146,15 +142,11 @@ export function Login() {
     if (submitError) {
       setSubmitError(null)
     }
-    if (successMessage) {
-      setSuccessMessage(null)
-    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitError(null)
-    setSuccessMessage(null)
 
     const validationErrors = validateForm(email, password)
     setErrors(validationErrors)
@@ -166,13 +158,9 @@ export function Login() {
     try {
       const payload: LoginPayload = { email: email.trim(), password }
       const response = await loginRequest(payload)
-      saveSession(response)
-      setPassword('')
-      setSuccessMessage(
-        response.must_change_password
-          ? `Login realizado. ${response.user.name}, altere sua senha temporária antes de continuar.`
-          : `Login realizado com sucesso. Bem-vindo(a), ${response.user.name}.`,
-      )
+      // Ao atualizar a sessão, PublicOnlyRoute redireciona para a rota de origem
+      // (ou /alterar-senha quando a troca de senha é obrigatória).
+      login(response)
     } catch (error) {
       const fieldErrors = getFieldErrors(error)
       if (Object.keys(fieldErrors).length > 0) {
@@ -363,19 +351,6 @@ export function Login() {
               >
                 <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
                 <span>{submitError}</span>
-              </div>
-            ) : null}
-
-            {successMessage ? (
-              <div
-                role="status"
-                className="mt-5 flex items-start gap-2.5 rounded-[var(--radius-control)] border border-accent/30 bg-accent/10 px-3.5 py-3 text-caption text-ink"
-              >
-                <CircleCheck
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-accent"
-                />
-                <span>{successMessage}</span>
               </div>
             ) : null}
 

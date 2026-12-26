@@ -24,6 +24,11 @@ export interface LoginResponse {
   user: AuthUser
 }
 
+export interface ChangePasswordPayload {
+  current_password: string
+  new_password: string
+}
+
 export interface ApiErrorDetail {
   field?: string
   message?: string
@@ -36,8 +41,20 @@ export interface ApiErrorEnvelope {
 }
 
 export async function loginRequest(payload: LoginPayload): Promise<LoginResponse> {
-  const { data } = await apiClient.post<LoginResponse>('/api/v1/auth/login', payload)
+  // O login é público e não deve carregar sessão antiga: envia somente e-mail e senha.
+  const { data } = await apiClient.post<LoginResponse>('/api/v1/auth/login', payload, {
+    skipAuth: true,
+  })
   return data
+}
+
+export async function fetchMe(): Promise<AuthUser> {
+  const { data } = await apiClient.get<AuthUser>('/api/v1/auth/me')
+  return data
+}
+
+export async function changePasswordRequest(payload: ChangePasswordPayload): Promise<void> {
+  await apiClient.post('/api/v1/auth/change-password', payload)
 }
 
 function extractTenantIdFromToken(token: string): string | null {
@@ -82,4 +99,75 @@ export function saveSession(response: LoginResponse): void {
   } catch {
     // Falha de armazenamento não deve interromper o fluxo de login.
   }
+}
+
+export function updateStoredUser(user: AuthUser): void {
+  try {
+    window.localStorage.setItem(AUTH_STORAGE_KEYS.user, JSON.stringify(user))
+    window.localStorage.setItem(
+      AUTH_STORAGE_KEYS.mustChangePassword,
+      String(user.must_change_password),
+    )
+  } catch {
+    // Sessão em memória continua válida.
+  }
+}
+
+export function clearSession(): void {
+  try {
+    window.localStorage.removeItem(AUTH_STORAGE_KEYS.token)
+    window.localStorage.removeItem(AUTH_STORAGE_KEYS.tenantId)
+    window.localStorage.removeItem(AUTH_STORAGE_KEYS.user)
+    window.localStorage.removeItem(AUTH_STORAGE_KEYS.mustChangePassword)
+  } catch {
+    // Sem localStorage não há sessão persistida para limpar.
+  }
+}
+
+export function hasStoredToken(): boolean {
+  try {
+    return Boolean(window.localStorage.getItem(AUTH_STORAGE_KEYS.token))
+  } catch {
+    return false
+  }
+}
+
+export function getStoredUser(): AuthUser | null {
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEYS.user)
+    if (!raw) {
+      return null
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      typeof (parsed as AuthUser).id === 'string' &&
+      typeof (parsed as AuthUser).name === 'string' &&
+      typeof (parsed as AuthUser).email === 'string' &&
+      typeof (parsed as AuthUser).role === 'string'
+    ) {
+      return parsed as AuthUser
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+export function getStoredMustChangePassword(): boolean {
+  try {
+    return (
+      window.localStorage.getItem(AUTH_STORAGE_KEYS.mustChangePassword) === 'true' ||
+      Boolean(getStoredUser()?.must_change_password)
+    )
+  } catch {
+    return false
+  }
+}
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin',
+  attendant: 'Atendente',
+  professional: 'Profissional',
 }

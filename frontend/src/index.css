@@ -20,6 +20,8 @@
   --color-link: var(--text-link);
   --color-accent: var(--accent);
   --color-danger: var(--danger);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-line: var(--border-subtle);
 
   /* Famílias tipográficas */
