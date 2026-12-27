@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     test_database_url: str | None = Field(default=None)
     jwt_secret: str = Field(min_length=32)
     jwt_ttl_minutes: int = Field(default=60, gt=0)
+    appointment_min_lead_minutes: int = Field(default=0, ge=0)
 
     @field_validator("jwt_secret")
     @classmethod

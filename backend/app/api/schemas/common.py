@@ -10,6 +10,7 @@ TWO_PLACES = Decimal("0.01")
 MAX_MONEY = Decimal("9999999999.99")
 
 _MONEY_PATTERN = re.compile(r"^-?\d+\.\d{2}$")
+_PT_BR_MONEY_PATTERN = re.compile(r"^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,2}$")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -21,12 +22,29 @@ def parse_money(value: object) -> Decimal:
     if isinstance(value, Decimal):
         amount = value
     elif isinstance(value, str):
-        if not _MONEY_PATTERN.fullmatch(value):
-            raise ValueError("Valor monetário inválido. Informe uma string decimal com duas casas.")
-        try:
-            amount = Decimal(value)
-        except InvalidOperation as exc:
-            raise ValueError("Valor monetário inválido.") from exc
+        if value != value.strip():
+            raise ValueError(
+                "Valor monetário inválido. Informe uma string decimal com duas casas."
+            )
+        raw = value
+        if "," in raw:
+            if not _PT_BR_MONEY_PATTERN.fullmatch(raw):
+                raise ValueError(
+                    "Valor monetário inválido. Informe um valor decimal (ex.: 189,90)."
+                )
+            try:
+                amount = Decimal(raw.replace(".", "").replace(",", "."))
+            except InvalidOperation as exc:
+                raise ValueError("Valor monetário inválido.") from exc
+        else:
+            if not _MONEY_PATTERN.fullmatch(raw):
+                raise ValueError(
+                    "Valor monetário inválido. Informe uma string decimal com duas casas."
+                )
+            try:
+                amount = Decimal(raw)
+            except InvalidOperation as exc:
+                raise ValueError("Valor monetário inválido.") from exc
     else:
         raise ValueError("Valor monetário deve ser informado como string decimal.")
 

@@ -1102,31 +1102,43 @@ class TestServiceAppointmentIsolation:
         timezone_name = seed.tenants["a"].timezone
         today = today_in_timezone(timezone_name)
         timezone = ZoneInfo(timezone_name)
-        first_start = datetime.combine(today, time(9, 0), tzinfo=timezone).isoformat()
-        second_start = datetime.combine(today, time(11, 0), tzinfo=timezone).isoformat()
-
-        first_appointment = _create_appointment_resource(
-            client,
-            attendant_a,
-            tutor["id"],
-            pet["id"],
-            service["id"],
-            seed.users["a_professional"].id,
-            start_at=first_start,
+        first_start = datetime.combine(today, time(9, 0), tzinfo=timezone)
+        second_start = datetime.combine(today, time(11, 0), tzinfo=timezone)
+        first_appointment_id = uuid.uuid4()
+        second_appointment_id = uuid.uuid4()
+        db_session.add_all(
+            [
+                Appointment(
+                    id=first_appointment_id,
+                    tenant_id=seed.tenants["a"].id,
+                    tutor_id=uuid.UUID(tutor["id"]),
+                    pet_id=uuid.UUID(pet["id"]),
+                    service_id=uuid.UUID(service["id"]),
+                    professional_id=seed.users["a_professional"].id,
+                    start_at=first_start,
+                    duration_minutes=60,
+                    status="agendado",
+                    notes="Agendamento RBAC 1",
+                ),
+                Appointment(
+                    id=second_appointment_id,
+                    tenant_id=seed.tenants["a"].id,
+                    tutor_id=uuid.UUID(tutor["id"]),
+                    pet_id=uuid.UUID(pet["id"]),
+                    service_id=uuid.UUID(service["id"]),
+                    professional_id=uuid.UUID(second_professional["id"]),
+                    start_at=second_start,
+                    duration_minutes=60,
+                    status="agendado",
+                    notes="Agendamento RBAC 2",
+                ),
+            ]
         )
-        second_appointment = _create_appointment_resource(
-            client,
-            attendant_a,
-            tutor["id"],
-            pet["id"],
-            service["id"],
-            second_professional["id"],
-            start_at=second_start,
-        )
+        db_session.commit()
+        first_appointment = {"id": str(first_appointment_id)}
+        second_appointment = {"id": str(second_appointment_id)}
 
         service_id = uuid.UUID(service["id"])
-        first_appointment_id = uuid.UUID(first_appointment["id"])
-        second_appointment_id = uuid.UUID(second_appointment["id"])
         service_before = _snapshot_service(db_session, service_id)
         first_appointment_before = _snapshot_appointment(db_session, first_appointment_id)
         second_appointment_before = _snapshot_appointment(db_session, second_appointment_id)

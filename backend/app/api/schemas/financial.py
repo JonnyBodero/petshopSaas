@@ -22,14 +22,18 @@ def _clean_required_text(value: str, message: str) -> str:
 
 
 class ExpenseCreateRequest(RequestModel):
-    description: str = Field(max_length=255)
-    category: str = Field(max_length=80)
+    description_id: UUID | None = None
+    category_id: UUID | None = None
+    description: str | None = Field(default=None, max_length=255)
+    category: str | None = Field(default=None, max_length=80)
     amount: PositiveMoney
     date: DateType
 
     @field_validator("description")
     @classmethod
-    def validate_description(cls, value: str) -> str:
+    def validate_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = _clean_required_text(value, "Descrição não pode ser vazia.")
         if len(normalized) > 255:
             raise ValueError("Descrição deve ter no máximo 255 caracteres.")
@@ -37,7 +41,9 @@ class ExpenseCreateRequest(RequestModel):
 
     @field_validator("category")
     @classmethod
-    def validate_category(cls, value: str) -> str:
+    def validate_category(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = _clean_required_text(value, "Categoria não pode ser vazia.")
         if len(normalized) > 80:
             raise ValueError("Categoria deve ter no máximo 80 caracteres.")
@@ -47,7 +53,9 @@ class ExpenseCreateRequest(RequestModel):
 class FinancialEntryResponse(ResponseModel):
     id: UUID
     entry_type: FinancialEntryType
+    description_id: UUID | None
     description: str
+    category_id: UUID | None
     category: str | None
     amount: Money
     occurred_at: str

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 
 from app.api.schemas.common import (
     PaginatedResponse,
@@ -13,7 +13,7 @@ from app.api.schemas.common import (
 )
 from app.models.enums import PetSize
 
-_WEIGHT_PATTERN = re.compile(r"^\d+(?:\.\d{1,2})?$")
+_WEIGHT_PATTERN = re.compile(r"^\d+(?:[.,]\d{1,2})?$")
 MAX_WEIGHT_KG = Decimal("9999.99")
 
 
@@ -25,7 +25,7 @@ def _parse_optional_weight(value: object) -> Decimal | None:
     normalized = value.strip()
     if not _WEIGHT_PATTERN.fullmatch(normalized):
         raise ValueError("Peso inválido. Informe um valor não negativo com até duas casas.")
-    amount = Decimal(normalized)
+    amount = Decimal(normalized.replace(",", "."))
     if amount > MAX_WEIGHT_KG:
         raise ValueError("Peso fora do limite permitido.")
     return amount.quantize(Decimal("0.01"))
@@ -44,8 +44,10 @@ def _clean_optional_text(value: str | None, *, max_length: int | None = None) ->
 
 class PetCreateRequest(RequestModel):
     name: str = Field(min_length=1, max_length=120)
-    species: str = Field(min_length=1, max_length=60)
+    species_id: UUID | None = None
+    species: str | None = Field(default=None, validate_default=True, max_length=60)
     breed: str | None = Field(default=None, max_length=80)
+    breed_id: UUID | None = None
     size: PetSize
     birth_date: date | None = None
     weight_kg: Decimal | None = None
@@ -59,9 +61,15 @@ class PetCreateRequest(RequestModel):
             raise ValueError("Nome não pode ser vazio.")
         return normalized
 
-    @field_validator("species")
+    @field_validator("species", mode="before")
     @classmethod
-    def validate_species(cls, value: str) -> str:
+    def validate_species(cls, value: object, info: ValidationInfo) -> str | None:
+        if value is None:
+            if info.data.get("species_id") is None:
+                raise ValueError("Espécie não pode ser vazia.")
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Espécie inválida.")
         normalized = value.strip()
         if not normalized:
             raise ValueError("Espécie não pode ser vazia.")
@@ -86,7 +94,9 @@ class PetCreateRequest(RequestModel):
 class PetUpdateRequest(RequestModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     species: str | None = Field(default=None, min_length=1, max_length=60)
+    species_id: UUID | None = None
     breed: str | None = Field(default=None, max_length=80)
+    breed_id: UUID | None = None
     size: PetSize | None = None
     birth_date: date | None = None
     weight_kg: Decimal | None = None
@@ -111,6 +121,13 @@ class PetUpdateRequest(RequestModel):
         if not normalized:
             raise ValueError("Espécie não pode ser vazia.")
         return normalized
+
+    @field_validator("species_id")
+    @classmethod
+    def validate_species_id(cls, value: UUID | None) -> UUID:
+        if value is None:
+            raise ValueError("Espécie é obrigatória.")
+        return value
 
     @field_validator("breed")
     @classmethod
@@ -140,7 +157,9 @@ class PetResponse(ResponseModel):
     tutor_id: UUID
     name: str
     species: str
+    species_id: UUID
     breed: str | None
+    breed_id: UUID | None
     size: PetSize
     birth_date: date | None
     weight_kg: str | None = None

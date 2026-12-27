@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -11,21 +11,27 @@ from app.api.schemas.appointment import (
     AppointmentServiceSummary,
     AppointmentStatusUpdateRequest,
     AppointmentTutorSummary,
+    AppointmentUpdateRequest,
 )
+from app.core.config import get_settings
 from app.core.errors import (
     APPOINTMENT_CONFLICT,
+    APPOINTMENT_IN_PAST,
+    APPOINTMENT_NOT_EDITABLE,
     FORBIDDEN,
     INACTIVE_REFERENCE,
+    INVALID_PERIOD,
     INVALID_STATUS_TRANSITION,
     AppError,
     not_found,
     validation_error,
 )
 from app.core.time import (
-    local_day_utc_bounds,
+    local_period_utc_bounds,
     to_local,
     to_local_iso,
     today_in_timezone,
+    utc_now,
 )
 from app.models.appointment import Appointment
 from app.models.enums import AppointmentStatus, PetSize, UserRole
@@ -67,6 +73,41 @@ def _tenant_timezone(db: Session, tenant_id: uuid.UUID) -> str:
     if tenant is None:
         raise not_found()
     return tenant.timezone
+
+
+def _validate_future_start(start_at) -> None:
+    margin_minutes = get_settings().appointment_min_lead_minutes
+    earliest = utc_now() + timedelta(minutes=margin_minutes)
+    if start_at < earliest:
+        if margin_minutes > 0:
+            message = (
+                "Data/hora de início deve ter antecedência mínima de "
+                f"{margin_minutes} minuto(s) em relação ao momento atual."
+            )
+        else:
+            message = "Data/hora de início não pode estar no passado."
+        raise AppError(
+            422,
+            APPOINTMENT_IN_PAST,
+            message,
+            [{"field": "start_at", "message": message}],
+        )
+
+
+def _conflict_error(
+    professional: User, conflict: Appointment, requested: datetime, tz: str
+) -> AppError:
+    conflict_time = to_local(conflict.start_at, tz).strftime("%d/%m/%Y às %H:%M")
+    requested_time = to_local(requested, tz).strftime("%d/%m/%Y às %H:%M")
+    return AppError(
+        409,
+        APPOINTMENT_CONFLICT,
+        (
+            f"Conflito de agenda: o profissional {professional.name} "
+            f"já possui agendamento em {conflict_time}; o horário solicitado "
+            f"{requested_time} está em conflito."
+        ),
+    )
 
 
 def _build_response(
@@ -162,6 +203,7 @@ class AppointmentService:
                 raise validation_error("O usuário informado não é um profissional.")
 
             timezone_name = _tenant_timezone(db, tenant_id)
+            _validate_future_start(payload.start_at)
 
             locked_professional = repo.lock_professional(professional.id)
             if locked_professional is None:
@@ -184,18 +226,8 @@ class AppointmentService:
                 end_at=end_at,
             )
             if conflict is not None:
-                conflict_time = to_local(conflict.start_at, timezone_name).strftime(
-                    "%d/%m/%Y às %H:%M"
-                )
-                requested_time = to_local(start_at, timezone_name).strftime("%d/%m/%Y às %H:%M")
-                raise AppError(
-                    409,
-                    APPOINTMENT_CONFLICT,
-                    (
-                        f"Conflito de agenda: o profissional {locked_professional.name} "
-                        f"já possui agendamento em {conflict_time}; o horário solicitado "
-                        f"{requested_time} está em conflito."
-                    ),
+                raise _conflict_error(
+                    locked_professional, conflict, start_at, timezone_name
                 )
 
             appointment = repo.create(
@@ -227,24 +259,50 @@ class AppointmentService:
     ) -> tuple[list[AppointmentResponse], int]:
         timezone_name = _tenant_timezone(db, tenant_id)
         today = today_in_timezone(timezone_name)
+        start_date = filters.start_date
+        end_date = filters.end_date
 
         if current_user.role == UserRole.PROFESSIONAL.value:
             if filters.professional_id is not None and filters.professional_id != current_user.id:
                 raise _forbidden()
-            if filters.date is not None and filters.date != today:
+            if start_date is None:
+                start_date = today
+            if end_date is None:
+                end_date = start_date
+            if start_date != today or end_date != today:
                 raise _forbidden()
-            selected_date = today
+            selected_start = today
+            selected_end = today
             professional_filter: uuid.UUID | None = current_user.id
         elif current_user.role in {
             UserRole.ADMIN.value,
             UserRole.ATTENDANT.value,
         }:
-            selected_date = filters.date if filters.date is not None else today
+            if start_date is None:
+                raise validation_error(
+                    "Data inicial é obrigatória.",
+                    [{"field": "data_inicial", "message": "Campo obrigatório."}],
+                )
+            if end_date is None:
+                end_date = start_date
+            selected_start = start_date
+            selected_end = end_date
             professional_filter = filters.professional_id
         else:
             raise _forbidden()
 
-        start_from, start_to = local_day_utc_bounds(selected_date, timezone_name)
+        if selected_end < selected_start:
+            message = "Data inicial não pode ser posterior à data final."
+            raise AppError(
+                422,
+                INVALID_PERIOD,
+                message,
+                [{"field": "data_final", "message": message}],
+            )
+
+        start_from, start_to = local_period_utc_bounds(
+            selected_start, selected_end, timezone_name
+        )
         status_filter = filters.status.value if filters.status is not None else None
         rows, total = AppointmentRepository(db, tenant_id).list_with_summaries(
             start_from=start_from,
@@ -283,6 +341,128 @@ class AppointmentService:
 
         timezone_name = _tenant_timezone(db, tenant_id)
         return _build_response(appointment, pet, tutor, service, timezone_name)
+
+    def update_appointment(
+        self,
+        db: Session,
+        tenant_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        payload: AppointmentUpdateRequest,
+        current_user: User,
+    ) -> AppointmentResponse:
+        if current_user.role not in {
+            UserRole.ADMIN.value,
+            UserRole.ATTENDANT.value,
+        }:
+            raise _forbidden()
+
+        repo = AppointmentRepository(db, tenant_id)
+        pet_repo = PetRepository(db, tenant_id)
+        user_repo = UserRepository(db, tenant_id)
+        try:
+            row = repo.get_detail(appointment_id, for_update=True)
+            if row is None:
+                raise not_found()
+            appointment, pet, tutor, service = row
+
+            if appointment.status != AppointmentStatus.AGENDADO.value:
+                raise AppError(
+                    422,
+                    APPOINTMENT_NOT_EDITABLE,
+                    "Somente agendamentos com status 'agendado' podem ser editados.",
+                )
+
+            timezone_name = _tenant_timezone(db, tenant_id)
+            fields = payload.model_fields_set
+
+            target_pet = pet
+            if "pet_id" in fields:
+                assert payload.pet_id is not None
+                updated_pet = pet_repo.get_by_id(payload.pet_id)
+                if updated_pet is None:
+                    raise not_found()
+                target_pet = updated_pet
+                if not target_pet.is_active:
+                    raise AppError(
+                        422,
+                        INACTIVE_REFERENCE,
+                        "Pet inativo não pode ser usado em agendamentos.",
+                    )
+                if target_pet.tutor_id != appointment.tutor_id:
+                    raise validation_error("Pet não pertence ao tutor informado.")
+
+            if "professional_id" in fields:
+                assert payload.professional_id is not None
+                target_professional = user_repo.get_by_id(payload.professional_id)
+                if target_professional is None:
+                    raise not_found()
+                if not target_professional.is_active:
+                    raise AppError(
+                        422,
+                        INACTIVE_REFERENCE,
+                        "Profissional inativo não pode ser usado em agendamentos.",
+                    )
+                if target_professional.role != UserRole.PROFESSIONAL.value:
+                    raise validation_error("O usuário informado não é um profissional.")
+            else:
+                target_professional = user_repo.get_by_id(appointment.professional_id)
+                if target_professional is None:
+                    raise not_found()
+
+            locked_professional = repo.lock_professional(target_professional.id)
+            if locked_professional is None:
+                raise not_found()
+            if not locked_professional.is_active:
+                raise AppError(
+                    422,
+                    INACTIVE_REFERENCE,
+                    "Profissional inativo não pode ser usado em agendamentos.",
+                )
+            if locked_professional.role != UserRole.PROFESSIONAL.value:
+                raise validation_error("O usuário informado não é um profissional.")
+
+            if "start_at" in fields:
+                assert payload.start_at is not None
+                target_start_at = payload.start_at
+                _validate_future_start(target_start_at)
+            else:
+                target_start_at = appointment.start_at
+
+            end_at = target_start_at + timedelta(minutes=appointment.duration_minutes)
+            conflict = repo.find_conflict(
+                professional_id=locked_professional.id,
+                start_at=target_start_at,
+                end_at=end_at,
+                exclude_appointment_id=appointment.id,
+            )
+            if conflict is not None:
+                raise _conflict_error(
+                    locked_professional, conflict, target_start_at, timezone_name
+                )
+
+            changes: dict[str, object] = {}
+            if "pet_id" in fields:
+                changes["pet_id"] = target_pet.id
+            if "professional_id" in fields:
+                changes["professional_id"] = locked_professional.id
+            if "start_at" in fields:
+                changes["start_at"] = target_start_at
+            if "notes" in fields:
+                changes["notes"] = payload.notes
+            if changes:
+                repo.update_details(appointment, changes=changes)
+
+            response = _build_response(
+                appointment, target_pet, tutor, service, timezone_name
+            )
+            db.commit()
+        except AppError:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise
+        return response
 
     def update_appointment_status(
         self,

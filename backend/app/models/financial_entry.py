@@ -32,6 +32,18 @@ class FinancialEntry(Base):
             name="fk_financial_entries_tenant_source_sale",
         ),
         ForeignKeyConstraint(
+            ["tenant_id", "description_id"],
+            ["expense_descriptions.tenant_id", "expense_descriptions.id"],
+            ondelete="RESTRICT",
+            name="fk_financial_entries_tenant_description",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "category_id"],
+            ["expense_categories.tenant_id", "expense_categories.id"],
+            ondelete="RESTRICT",
+            name="fk_financial_entries_tenant_category",
+        ),
+        ForeignKeyConstraint(
             ["tenant_id", "created_by_user_id"],
             ["users.tenant_id", "users.id"],
             ondelete="RESTRICT",
@@ -65,6 +77,8 @@ class FinancialEntry(Base):
             "entry_type",
             "occurred_at",
         ),
+        Index("ix_financial_entries_tenant_description_id", "tenant_id", "description_id"),
+        Index("ix_financial_entries_tenant_category_id", "tenant_id", "category_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -74,7 +88,9 @@ class FinancialEntry(Base):
         nullable=False,
     )
     entry_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    description_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     description: Mapped[str] = mapped_column(String(255), nullable=False)
+    category_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

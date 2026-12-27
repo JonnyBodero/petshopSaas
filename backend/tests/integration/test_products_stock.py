@@ -70,23 +70,33 @@ def test_product_crud_validation_sku_uniqueness_and_low_stock(
     created = created_response.json()
     assert set(created.keys()) == {
         "id",
+        "name_id",
         "name",
         "sku",
         "category",
+        "category_id",
         "price",
         "stock_quantity",
         "minimum_stock",
         "is_active",
         "low_stock",
+        "unit_id",
+        "unit",
+        "pack_quantity",
     }
+    assert created["name_id"]
     assert created["name"] == "Ração Premium 10kg"
     assert created["sku"] == "RAC-10"
     assert created["category"] == "Rações"
+    assert created["category_id"]
     assert created["price"] == "189.90"
     assert created["stock_quantity"] == 12
     assert created["minimum_stock"] == 3
     assert created["is_active"] is True
     assert created["low_stock"] is False
+    assert created["unit_id"]
+    assert created["unit"] == "un"
+    assert created["pack_quantity"] == 1
 
     db_created = _db_product(db_session, created["id"])
     assert db_created.tenant_id == seed.tenants["a"].id
