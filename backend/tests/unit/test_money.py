@@ -65,7 +65,6 @@ def test_parse_money_rounds_half_up_only_for_decimal_values() -> None:
         "NaN",
         "Infinity",
         "-",
-        "12,50",
         " 12.34 ",
     ],
 )
@@ -74,6 +73,24 @@ def test_money_rejects_float_integer_and_invalid_string_formats(
 ) -> None:
     with pytest.raises(ValidationError):
         MoneyModel(amount=invalid_value)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("12,50", Decimal("12.50")),
+        ("189,90", Decimal("189.90")),
+        ("1.234,56", Decimal("1234.56")),
+        ("0,00", Decimal("0.00")),
+    ],
+)
+def test_money_accepts_pt_br_comma_without_float_precision_loss(
+    value: str, expected: Decimal
+) -> None:
+    parsed = MoneyModel(amount=value).amount
+    assert isinstance(parsed, Decimal)
+    assert parsed == expected
+    assert MoneyModel(amount=value).model_dump()["amount"] == f"{expected:.2f}"
 
 
 def test_money_rejects_values_above_numeric_12_2_limit() -> None:

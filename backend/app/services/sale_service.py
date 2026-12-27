@@ -48,6 +48,7 @@ from app.repositories.stock_movement_repository import StockMovementRepository
 from app.repositories.tenant_repository import TenantRepository
 from app.repositories.tutor_repository import TutorRepository
 from app.repositories.user_repository import UserRepository
+from app.services.financial_description import build_sale_entry_description
 
 _FORBIDDEN_MESSAGE = "Você não tem permissão para esta operação."
 
@@ -364,7 +365,15 @@ class SaleService:
 
             FinancialRepository(db, tenant_id).create_entry(
                 entry_type=FinancialEntryType.REVENUE.value,
-                description=f"Receita da venda {sale.id}",
+                description=(
+                    build_sale_entry_description(
+                        db,
+                        tenant_id,
+                        sale.id,
+                        FinancialEntryType.REVENUE.value,
+                    )
+                    or "Venda"
+                ),
                 category=None,
                 amount=total,
                 occurred_at=sale.created_at,
@@ -440,7 +449,15 @@ class SaleService:
             )
             financial_repo.create_entry(
                 entry_type=FinancialEntryType.REVERSAL.value,
-                description=f"Estorno da venda {sale.id}",
+                description=(
+                    build_sale_entry_description(
+                        db,
+                        tenant_id,
+                        sale.id,
+                        FinancialEntryType.REVERSAL.value,
+                    )
+                    or "Estorno"
+                ),
                 category=None,
                 amount=sale.total_amount,
                 occurred_at=cancelled_at,

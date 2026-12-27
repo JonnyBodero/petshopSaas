@@ -115,7 +115,9 @@ def test_create_expense_local_midnight_validation_and_immutability(
     assert set(created.keys()) == {
         "id",
         "entry_type",
+        "description_id",
         "description",
+        "category_id",
         "category",
         "amount",
         "occurred_at",
@@ -124,6 +126,8 @@ def test_create_expense_local_midnight_validation_and_immutability(
         "created_at",
     }
     assert created["entry_type"] == "expense"
+    assert created["description_id"] is not None
+    assert created["category_id"] is not None
     assert created["description"] == "Energia elétrica"
     assert created["category"] == "Utilidades"
     assert created["amount"] == "240.00"
@@ -317,7 +321,9 @@ def test_entries_local_inclusive_period_type_filter_pagination_and_order(
         assert set(item.keys()) == {
             "id",
             "entry_type",
+            "description_id",
             "description",
+            "category_id",
             "category",
             "amount",
             "occurred_at",

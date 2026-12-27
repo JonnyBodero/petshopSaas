@@ -174,6 +174,35 @@ def _local_datetime(day: date, hour: int, minute: int, timezone_name: str) -> da
     return datetime.combine(day, time(hour, minute), tzinfo=ZoneInfo(timezone_name))
 
 
+def _insert_appointment_db(
+    db_session,
+    *,
+    tenant_id: uuid.UUID,
+    tutor_id: str,
+    pet_id: str,
+    service_id: str,
+    professional_id: str | uuid.UUID,
+    start_at: datetime,
+    status: str = "agendado",
+    duration_minutes: int = 60,
+) -> dict[str, Any]:
+    appointment = Appointment(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        tutor_id=uuid.UUID(tutor_id),
+        pet_id=uuid.UUID(pet_id),
+        service_id=uuid.UUID(service_id),
+        professional_id=uuid.UUID(str(professional_id)),
+        start_at=start_at,
+        duration_minutes=duration_minutes,
+        status=status,
+        notes=None,
+    )
+    db_session.add(appointment)
+    db_session.commit()
+    return {"id": str(appointment.id)}
+
+
 def _db_appointment(db_session, appointment_id: str) -> Appointment:
     db_session.expire_all()
     appointment = db_session.get(Appointment, uuid.UUID(appointment_id))
@@ -766,6 +795,35 @@ def test_appointment_creation_validation_references_and_duration_snapshot(
         == 200
     )
 
+    blocked_professional = client.post(
+        f"/api/v1/users/{professional_id}/deactivate", headers=admin_headers
+    )
+    blocked_body = _assert_error(blocked_professional, 409, "PROFESSIONAL_HAS_OPEN_APPOINTMENTS")
+    assert "agendamentos em aberto" in blocked_body["message"].lower()
+    assert (
+        client.patch(
+            f"/api/v1/appointments/{next_appointment['id']}/status",
+            headers=attendant_headers,
+            json={"status": "cancelado"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/appointments/{created['id']}/status",
+            headers=attendant_headers,
+            json={"status": "em_atendimento"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/appointments/{created['id']}/status",
+            headers=attendant_headers,
+            json={"status": "concluido"},
+        ).status_code
+        == 200
+    )
     deactivated_professional = client.post(
         f"/api/v1/users/{professional_id}/deactivate", headers=admin_headers
     )
@@ -1082,7 +1140,7 @@ def test_appointment_status_transitions_and_validation(
         headers=admin_headers,
         json={"status": "cancelado"},
     )
-    _assert_error(direct_patch, 405, "METHOD_NOT_ALLOWED")
+    _assert_error(direct_patch, 422, "VALIDATION_ERROR")
 
 
 def test_appointment_filters_local_day_timezone_pagination_and_inactive_summaries(
@@ -1101,7 +1159,7 @@ def test_appointment_filters_local_day_timezone_pagination_and_inactive_summarie
     )
 
     timezone_name = seed.tenants["a"].timezone
-    day = today_in_timezone(timezone_name)
+    day = today_in_timezone(timezone_name) + timedelta(days=5)
     previous_day = day - timedelta(days=1)
 
     previous_local = _local_datetime(previous_day, 22, 30, timezone_name)
@@ -1211,8 +1269,14 @@ def test_appointment_filters_local_day_timezone_pagination_and_inactive_summarie
     }
 
     default_date_response = client.get("/api/v1/appointments", headers=attendant_headers)
-    assert default_date_response.status_code == 200, default_date_response.text
-    assert [item["id"] for item in default_date_response.json()["items"]] == [
+    _assert_error(default_date_response, 422, "VALIDATION_ERROR")
+    all_period_response = client.get(
+        "/api/v1/appointments",
+        headers=attendant_headers,
+        params={"data_inicial": day.isoformat()},
+    )
+    assert all_period_response.status_code == 200, all_period_response.text
+    assert [item["id"] for item in all_period_response.json()["items"]] == [
         early["id"],
         morning["id"],
         other_professional["id"],
@@ -1362,33 +1426,27 @@ def test_professional_daily_view_restrictions_and_appointment_rbac(
     timezone_name = seed.tenants["a"].timezone
     today = today_in_timezone(timezone_name)
     tomorrow = today + timedelta(days=1)
+    tenant_id = seed.tenants["a"].id
 
-    own_today = _create_appointment(
-        client,
-        attendant_headers,
-        tutor["id"],
-        pet["id"],
-        service["id"],
-        professional.id,
-        start_at=_local_datetime(today, 9, 0, timezone_name).isoformat(),
+    own_today = _insert_appointment_db(
+        db_session,
+        tenant_id=tenant_id,
+        tutor_id=tutor["id"],
+        pet_id=pet["id"],
+        service_id=service["id"],
+        professional_id=professional.id,
+        start_at=_local_datetime(today, 9, 0, timezone_name),
     )
-    own_today_completed = _create_appointment(
-        client,
-        attendant_headers,
-        tutor["id"],
-        pet["id"],
-        service["id"],
-        professional.id,
-        start_at=_local_datetime(today, 13, 0, timezone_name).isoformat(),
+    own_today_completed = _insert_appointment_db(
+        db_session,
+        tenant_id=tenant_id,
+        tutor_id=tutor["id"],
+        pet_id=pet["id"],
+        service_id=service["id"],
+        professional_id=professional.id,
+        start_at=_local_datetime(today, 13, 0, timezone_name),
+        status="concluido",
     )
-    for target in ("em_atendimento", "concluido"):
-        response = client.patch(
-            f"/api/v1/appointments/{own_today_completed['id']}/status",
-            headers=attendant_headers,
-            json={"status": target},
-        )
-        assert response.status_code == 200, response.text
-
     own_other_day = _create_appointment(
         client,
         attendant_headers,
@@ -1398,14 +1456,14 @@ def test_professional_daily_view_restrictions_and_appointment_rbac(
         professional.id,
         start_at=_local_datetime(tomorrow, 9, 0, timezone_name).isoformat(),
     )
-    other_professional_today = _create_appointment(
-        client,
-        attendant_headers,
-        tutor["id"],
-        pet["id"],
-        service["id"],
-        second_professional["id"],
-        start_at=_local_datetime(today, 11, 0, timezone_name).isoformat(),
+    other_professional_today = _insert_appointment_db(
+        db_session,
+        tenant_id=tenant_id,
+        tutor_id=tutor["id"],
+        pet_id=pet["id"],
+        service_id=service["id"],
+        professional_id=second_professional["id"],
+        start_at=_local_datetime(today, 11, 0, timezone_name),
     )
 
     professional_list = client.get("/api/v1/appointments", headers=professional_headers)
@@ -1559,14 +1617,14 @@ def test_professional_daily_view_restrictions_and_appointment_rbac(
         other_professional_today["id"]
     ]
 
-    attendant_target = _create_appointment(
-        client,
-        admin_headers,
-        tutor["id"],
-        pet["id"],
-        service["id"],
-        professional.id,
-        start_at=_local_datetime(today, 16, 0, timezone_name).isoformat(),
+    attendant_target = _insert_appointment_db(
+        db_session,
+        tenant_id=tenant_id,
+        tutor_id=tutor["id"],
+        pet_id=pet["id"],
+        service_id=service["id"],
+        professional_id=professional.id,
+        start_at=_local_datetime(today, 16, 0, timezone_name),
     )
     attendant_update = client.patch(
         f"/api/v1/appointments/{attendant_target['id']}/status",

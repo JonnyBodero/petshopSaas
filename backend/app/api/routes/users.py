@@ -92,6 +92,15 @@ def reactivate_user(
     return _service.reactivate_user(db, current_user.tenant_id, user_id)
 
 
+@router.delete("/{user_id}")
+def delete_user(
+    user_id: UUID,
+    current_user: AdminUser,
+    db: Annotated[Session, Depends(get_db)],
+) -> None:
+    _service.guard_user_deletion(db, current_user.tenant_id, user_id)
+
+
 @router.post("/{user_id}/reset-password", response_model=PasswordResetResponse)
 def reset_password(
     user_id: UUID,

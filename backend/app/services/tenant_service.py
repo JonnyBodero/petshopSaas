@@ -12,8 +12,10 @@ from app.core.errors import (
 from app.core.security import hash_password
 from app.core.time import validate_timezone
 from app.models.enums import UserRole
+from app.models.product_reference import DEFAULT_PRODUCT_UNITS
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.repositories.reference_repository import ProductUnitRepository
 from app.repositories.tenant_repository import TenantRepository
 from app.repositories.user_repository import UserRepository
 
@@ -38,6 +40,9 @@ class TenantService:
                 timezone=payload.timezone,
                 tenant_id=tenant_id,
             )
+            unit_repo = ProductUnitRepository(db, tenant_id)
+            for unit_name in DEFAULT_PRODUCT_UNITS:
+                unit_repo.create_named(unit_name)
             admin = user_repo.create(
                 name=payload.admin_name,
                 email=payload.admin_email,

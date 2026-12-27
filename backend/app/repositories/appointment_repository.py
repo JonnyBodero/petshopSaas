@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, exists, func, select
 
 from app.core.time import utc_now
 from app.models.appointment import Appointment
@@ -72,6 +72,7 @@ class AppointmentRepository(BaseRepository[Appointment]):
         professional_id: uuid.UUID,
         start_at: datetime,
         end_at: datetime,
+        exclude_appointment_id: uuid.UUID | None = None,
     ) -> Appointment | None:
         appointment_end = Appointment.start_at + func.make_interval(
             0, 0, 0, 0, 0, Appointment.duration_minutes
@@ -88,6 +89,8 @@ class AppointmentRepository(BaseRepository[Appointment]):
             .order_by(Appointment.start_at.asc(), Appointment.id.asc())
             .limit(1)
         )
+        if exclude_appointment_id is not None:
+            statement = statement.where(Appointment.id != exclude_appointment_id)
         return self.db.scalars(statement).first()
 
     def _detail_statement(
@@ -168,3 +171,30 @@ class AppointmentRepository(BaseRepository[Appointment]):
         appointment.updated_at = utc_now()
         self.db.flush()
         return appointment
+
+    def update_details(
+        self,
+        appointment: Appointment,
+        *,
+        changes: dict[str, object],
+    ) -> Appointment:
+        if appointment.tenant_id != self.tenant_id:
+            raise ValueError("Agendamento fora do tenant informado.")
+        editable = {"pet_id", "professional_id", "start_at", "notes"}
+        for field, value in changes.items():
+            if field not in editable:
+                raise ValueError("Campo de agendamento não editável.")
+            setattr(appointment, field, value)
+        appointment.updated_at = utc_now()
+        self.db.flush()
+        return appointment
+
+    def has_open_appointments_for_professional(self, professional_id: uuid.UUID) -> bool:
+        statement = select(
+            exists().where(
+                Appointment.tenant_id == self.tenant_id,
+                Appointment.professional_id == professional_id,
+                Appointment.status.not_in(["concluido", "cancelado"]),
+            )
+        )
+        return bool(self.db.scalar(statement))

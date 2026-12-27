@@ -5,7 +5,18 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.models import Appointment, Pet, Product, Sale, SaleItem, Service, Tutor
+from app.models import (
+    Appointment,
+    Pet,
+    Product,
+    ProductCategory,
+    ProductName,
+    ProductUnit,
+    Sale,
+    SaleItem,
+    Service,
+    Tutor,
+)
 
 
 def _assert_error(response, status_code: int, code: str) -> dict[str, Any]:
@@ -464,7 +475,9 @@ def test_nested_pet_crud_partial_update_and_validation(
         "tutor_id",
         "name",
         "species",
+        "species_id",
         "breed",
+        "breed_id",
         "size",
         "birth_date",
         "weight_kg",
@@ -792,18 +805,42 @@ def _seed_history_records(
         price_large=Decimal("80.00"),
         is_active=True,
     )
-    product = Product(
+    product_name = ProductName(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
         name="Ração Premium",
+        is_active=True,
+    )
+    category = ProductCategory(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="Rações",
+        is_active=True,
+    )
+    unit = ProductUnit(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="un",
+        is_active=True,
+    )
+    db_session.add_all([service, product_name, category, unit])
+    db_session.flush()
+    product = Product(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name_id=product_name.id,
+        name="Ração Premium",
         sku="HIST-RAC-1",
+        category_id=category.id,
         category="Rações",
+        unit_id=unit.id,
+        pack_quantity=1,
         price=Decimal("50.00"),
         stock_quantity=10,
         minimum_stock=2,
         is_active=True,
     )
-    db_session.add_all([service, product])
+    db_session.add(product)
     db_session.flush()
 
     a1 = Appointment(

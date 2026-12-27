@@ -38,7 +38,9 @@ SEED_PASSWORD = "SenhaForte123!"
 
 ALL_TABLES = (
     "financial_entries, stock_movements, sale_items, sales, appointments, "
-    "products, services, pets, tutors, users, tenants"
+    "products, services, pets, tutors, users, tenants, "
+    "pet_breeds, pet_species, product_names, product_categories, product_units, "
+    "expense_descriptions, expense_categories"
 )
 
 

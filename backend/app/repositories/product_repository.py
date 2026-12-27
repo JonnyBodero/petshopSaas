@@ -8,7 +8,20 @@ from app.core.time import utc_now
 from app.models.product import Product
 from app.repositories.base import BaseRepository
 
-_EDITABLE_FIELDS = frozenset({"name", "sku", "category", "price", "minimum_stock", "is_active"})
+_EDITABLE_FIELDS = frozenset(
+    {
+        "name_id",
+        "name",
+        "sku",
+        "category",
+        "category_id",
+        "price",
+        "minimum_stock",
+        "unit_id",
+        "pack_quantity",
+        "is_active",
+    }
+)
 
 
 class ProductRepository(BaseRepository[Product]):
@@ -17,10 +30,14 @@ class ProductRepository(BaseRepository[Product]):
     def create(
         self,
         *,
+        name_id: uuid.UUID,
         name: str,
         sku: str | None,
         category: str,
+        category_id: uuid.UUID,
         price: Decimal,
+        unit_id: uuid.UUID,
+        pack_quantity: int = 1,
         stock_quantity: int = 0,
         minimum_stock: int = 0,
         is_active: bool = True,
@@ -28,10 +45,14 @@ class ProductRepository(BaseRepository[Product]):
         product = Product(
             id=uuid.uuid4(),
             tenant_id=self.tenant_id,
+            name_id=name_id,
             name=name,
             sku=sku,
             category=category,
+            category_id=category_id,
             price=price,
+            unit_id=unit_id,
+            pack_quantity=pack_quantity,
             stock_quantity=stock_quantity,
             minimum_stock=minimum_stock,
             is_active=is_active,
