@@ -112,7 +112,7 @@ export function Sales() {
   const completedState = useAsyncData(async () => {
     if (!serviceDate) return { items: [] as Appointment[] }
     const result = await listAppointments({
-      date: serviceDate,
+      data_inicial: serviceDate,
       status: 'concluido',
       limit: 100,
     })
@@ -158,7 +158,7 @@ export function Sales() {
     if (quantity > selectedProduct.stock_quantity) {
       setFeedback({
         tone: 'error',
-        message: `Estoque insuficiente: ${selectedProduct.name} tem ${selectedProduct.stock_quantity} unidade(s).`,
+        message: `Estoque insuficiente: ${selectedProduct.name} tem ${selectedProduct.stock_quantity} ${selectedProduct.unit}.`,
       })
       return
     }
@@ -478,7 +478,8 @@ export function Sales() {
                 <option value="">Selecione um produto</option>
                 {availableProducts.map((product) => (
                   <option key={product.id} value={product.id}>
-                    {product.name} · {formatCurrency(product.price)} · {product.stock_quantity} un.
+                    {product.name} · {formatCurrency(product.price)} · {product.stock_quantity}{' '}
+                    {product.unit}
                   </option>
                 ))}
               </SelectInput>

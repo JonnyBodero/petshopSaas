@@ -14,6 +14,7 @@ import {
   type ProductPayload,
   type ProductUpdatePayload,
 } from '../api/products'
+import { AUXILIARY_APIS } from '../api/references'
 import { Alert } from '../components/ui/Alert'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -23,9 +24,17 @@ import { LoadingState } from '../components/ui/LoadingState'
 import { Modal } from '../components/ui/Modal'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Pagination } from '../components/ui/Pagination'
+import { QuickCreateModal } from '../components/ui/QuickCreateModal'
+import { QuickSelect } from '../components/ui/QuickSelect'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useAuth } from '../hooks/useAuth'
-import { formatCurrency, formatDateTime, normalizeMoneyInput } from '../lib/format'
+import { useReferenceCatalog } from '../hooks/useReferenceCatalog'
+import {
+  formatCurrency,
+  formatDateTime,
+  formatDecimalInput,
+  normalizeMoneyInput,
+} from '../lib/format'
 
 const PAGE_SIZE = 20
 
@@ -38,24 +47,42 @@ function ProductFormModal({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [name, setName] = useState(product?.name ?? '')
+  const [nameId, setNameId] = useState(product?.name_id ?? '')
   const [sku, setSku] = useState(product?.sku ?? '')
-  const [category, setCategory] = useState(product?.category ?? '')
-  const [price, setPrice] = useState(product?.price ?? '')
+  const [categoryId, setCategoryId] = useState(product?.category_id ?? '')
+  const [unitId, setUnitId] = useState(product?.unit_id ?? '')
+  const [price, setPrice] = useState(formatDecimalInput(product?.price))
+  const [packQuantity, setPackQuantity] = useState(String(product?.pack_quantity ?? 1))
   const [stockQuantity, setStockQuantity] = useState('0')
   const [minimumStock, setMinimumStock] = useState(product ? String(product.minimum_stock) : '0')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [quickCreate, setQuickCreate] = useState<'name' | 'category' | 'unit' | null>(null)
+
+  const namesCatalog = useReferenceCatalog(AUXILIARY_APIS.productNames)
+  const categoriesCatalog = useReferenceCatalog(AUXILIARY_APIS.productCategories)
+  const unitsCatalog = useReferenceCatalog(AUXILIARY_APIS.productUnits)
+
+  const names = namesCatalog.items
+  const categories = categoriesCatalog.items
+  const units = unitsCatalog.items
+  const resolvedUnitId =
+    unitId || units.find((unit) => unit.name.toLowerCase() === 'un')?.id || ''
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
     const errors: Record<string, string> = {}
-    if (!name.trim()) errors.name = 'Informe o nome do produto.'
-    if (!category.trim()) errors.category = 'Informe a categoria.'
+    if (!nameId) errors.name_id = 'Selecione ou cadastre o nome do produto.'
+    if (!categoryId) errors.category_id = 'Selecione ou cadastre uma categoria.'
+    if (!resolvedUnitId) errors.unit_id = 'Selecione ou cadastre uma unidade.'
     const normalizedPrice = normalizeMoneyInput(price)
-    if (!normalizedPrice) errors.price = 'Informe um preço válido (ex.: 89.90).'
+    if (!normalizedPrice) errors.price = 'Informe um preço válido (ex.: 89,90).'
+    const pack = Number(packQuantity)
+    if (!Number.isInteger(pack) || pack <= 0) {
+      errors.pack_quantity = 'Informe uma quantidade inteira maior que zero.'
+    }
     const minStock = Number(minimumStock)
     if (!Number.isInteger(minStock) || minStock < 0) {
       errors.minimum_stock = 'Informe um estoque mínimo inteiro maior ou igual a zero.'
@@ -74,21 +101,25 @@ function ProductFormModal({
     try {
       if (product) {
         const payload: ProductUpdatePayload = {
-          name: name.trim(),
+          name_id: nameId,
           sku: sku.trim() || null,
-          category: category.trim(),
+          category_id: categoryId,
           price: normalizedPrice,
           minimum_stock: minStock,
+          unit_id: resolvedUnitId,
+          pack_quantity: pack,
         }
         await updateProduct(product.id, payload)
       } else {
         const payload: ProductPayload = {
-          name: name.trim(),
+          name_id: nameId,
           sku: sku.trim() || null,
-          category: category.trim(),
+          category_id: categoryId,
           price: normalizedPrice,
           stock_quantity: stock,
           minimum_stock: minStock,
+          unit_id: resolvedUnitId,
+          pack_quantity: pack,
         }
         await createProduct(payload)
       }
@@ -104,94 +135,181 @@ function ProductFormModal({
   }
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={product ? 'Editar produto' : 'Novo produto'}
-      description="Preço e estoque mínimo ajudam no PDV e nos alertas de reposição."
-      size="lg"
-    >
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <TextInput
-            label="Nome"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            error={fieldErrors.name || undefined}
-            placeholder="Ex.: Ração Premium 10kg"
-            required
-            disabled={isSubmitting}
-            containerClassName="sm:col-span-2"
-          />
-          <TextInput
-            label="SKU"
-            value={sku}
-            onChange={(event) => setSku(event.target.value)}
-            error={fieldErrors.sku || undefined}
-            placeholder="Ex.: RAC-10"
-            hint="Opcional"
-            disabled={isSubmitting}
-          />
-          <TextInput
-            label="Categoria"
-            value={category}
-            onChange={(event) => setCategory(event.target.value)}
-            error={fieldErrors.category || undefined}
-            placeholder="Ex.: Rações"
-            required
-            disabled={isSubmitting}
-          />
-          <TextInput
-            label="Preço (R$)"
-            inputMode="decimal"
-            value={price}
-            onChange={(event) => setPrice(event.target.value)}
-            error={fieldErrors.price || undefined}
-            placeholder="189.90"
-            required
-            disabled={isSubmitting}
-          />
-          <TextInput
-            label="Estoque mínimo"
-            type="number"
-            min={0}
-            step={1}
-            value={minimumStock}
-            onChange={(event) => setMinimumStock(event.target.value)}
-            error={fieldErrors.minimum_stock || undefined}
-            required
-            disabled={isSubmitting}
-          />
-          {!product ? (
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        title={product ? 'Editar produto' : 'Novo produto'}
+        description="Preço, categoria, unidade e estoque mínimo ajudam no PDV e nos alertas de reposição."
+        size="lg"
+      >
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <QuickSelect
+              label="Nome"
+              value={nameId}
+              onChange={(value) => {
+                setNameId(value)
+                setFieldErrors((current) => ({ ...current, name_id: '', name: '' }))
+              }}
+              options={names}
+              placeholder={namesCatalog.isLoading ? 'Carregando nomes...' : 'Selecione o nome do produto'}
+              error={fieldErrors.name_id || fieldErrors.name || undefined}
+              disabled={isSubmitting}
+              onQuickAdd={() => setQuickCreate('name')}
+              quickAddLabel="Cadastrar novo nome de produto"
+              required
+            />
             <TextInput
-              label="Estoque inicial"
+              label="SKU"
+              value={sku}
+              onChange={(event) => setSku(event.target.value)}
+              error={fieldErrors.sku || undefined}
+              placeholder="Ex.: RAC-10"
+              hint="Opcional"
+              disabled={isSubmitting}
+            />
+            <QuickSelect
+              label="Categoria"
+              value={categoryId}
+              onChange={(value) => {
+                setCategoryId(value)
+                setFieldErrors((current) => ({ ...current, category_id: '', category: '' }))
+              }}
+              options={categories}
+              placeholder={categoriesCatalog.isLoading ? 'Carregando categorias...' : 'Selecione a categoria'}
+              error={fieldErrors.category_id || fieldErrors.category || undefined}
+              disabled={isSubmitting}
+              onQuickAdd={() => setQuickCreate('category')}
+              quickAddLabel="Cadastrar nova categoria"
+              required
+            />
+            <QuickSelect
+              label="Unidade"
+              value={resolvedUnitId}
+              onChange={(value) => {
+                setUnitId(value)
+                setFieldErrors((current) => ({ ...current, unit_id: '' }))
+              }}
+              options={units}
+              placeholder={unitsCatalog.isLoading ? 'Carregando unidades...' : 'Selecione a unidade'}
+              error={fieldErrors.unit_id || undefined}
+              disabled={isSubmitting}
+              onQuickAdd={() => setQuickCreate('unit')}
+              quickAddLabel="Cadastrar nova unidade"
+              required
+            />
+            <TextInput
+              label="Preço (R$)"
+              inputMode="decimal"
+              value={price}
+              onChange={(event) => setPrice(event.target.value)}
+              error={fieldErrors.price || undefined}
+              placeholder="189,90"
+              required
+              disabled={isSubmitting}
+            />
+            <TextInput
+              label="Qtd. por embalagem"
+              type="number"
+              min={1}
+              step={1}
+              value={packQuantity}
+              onChange={(event) => setPackQuantity(event.target.value)}
+              error={fieldErrors.pack_quantity || undefined}
+              hint="Ex.: 12 para caixa com 12 unidades"
+              required
+              disabled={isSubmitting}
+            />
+            <TextInput
+              label="Estoque mínimo"
               type="number"
               min={0}
               step={1}
-              value={stockQuantity}
-              onChange={(event) => setStockQuantity(event.target.value)}
-              error={fieldErrors.stock_quantity || undefined}
-              hint="Definido apenas na criação"
+              value={minimumStock}
+              onChange={(event) => setMinimumStock(event.target.value)}
+              error={fieldErrors.minimum_stock || undefined}
+              required
               disabled={isSubmitting}
-              containerClassName="sm:col-span-2"
             />
-          ) : (
-            <p className="self-center text-micro text-ink-tertiary sm:col-span-2">
-              O saldo em estoque é alterado somente por movimentações ou vendas.
-            </p>
-          )}
-        </div>
-        {formError ? <Alert tone="error">{formError}</Alert> : null}
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Salvando...' : product ? 'Salvar alterações' : 'Cadastrar produto'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+            {!product ? (
+              <TextInput
+                label="Estoque inicial"
+                type="number"
+                min={0}
+                step={1}
+                value={stockQuantity}
+                onChange={(event) => setStockQuantity(event.target.value)}
+                error={fieldErrors.stock_quantity || undefined}
+                hint="Definido apenas na criação"
+                disabled={isSubmitting}
+              />
+            ) : (
+              <p className="self-center text-micro text-ink-tertiary">
+                O saldo em estoque é alterado somente por movimentações ou vendas.
+              </p>
+            )}
+          </div>
+          {namesCatalog.error ? (
+            <Alert tone="error">Não foi possível carregar os nomes: {namesCatalog.error}</Alert>
+          ) : null}
+          {categoriesCatalog.error ? (
+            <Alert tone="error">
+              Não foi possível carregar as categorias: {categoriesCatalog.error}
+            </Alert>
+          ) : null}
+          {unitsCatalog.error ? (
+            <Alert tone="error">Não foi possível carregar as unidades: {unitsCatalog.error}</Alert>
+          ) : null}
+          {formError ? <Alert tone="error">{formError}</Alert> : null}
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? 'Salvando...' : product ? 'Salvar alterações' : 'Cadastrar produto'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <QuickCreateModal
+        open={quickCreate === 'name'}
+        title="Novo nome de produto"
+        label="Nome do produto"
+        placeholder="Ex.: Ração Premium 10kg"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => namesCatalog.create(name)}
+        onCreated={(item) => {
+          setNameId(item.id)
+          setFieldErrors((errors) => ({ ...errors, name_id: '', name: '' }))
+        }}
+      />
+      <QuickCreateModal
+        open={quickCreate === 'category'}
+        title="Nova categoria"
+        label="Nome da categoria"
+        placeholder="Ex.: Rações"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => categoriesCatalog.create(name)}
+        onCreated={(item) => {
+          setCategoryId(item.id)
+          setFieldErrors((errors) => ({ ...errors, category_id: '', category: '' }))
+        }}
+      />
+      <QuickCreateModal
+        open={quickCreate === 'unit'}
+        title="Nova unidade"
+        label="Nome da unidade"
+        placeholder="Ex.: kg"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => unitsCatalog.create(name)}
+        onCreated={(item) => {
+          setUnitId(item.id)
+          setFieldErrors((errors) => ({ ...errors, unit_id: '' }))
+        }}
+      />
+    </>
   )
 }
 
@@ -486,7 +604,7 @@ export function Products() {
                 <div className="min-w-0">
                   <h2 className="text-body-strong font-semibold text-ink">{product.name}</h2>
                   <p className="mt-1 text-micro text-ink-tertiary">
-                    {product.category}
+                    {product.category} · Embalagem {product.pack_quantity} {product.unit}
                     {product.sku ? ` · SKU ${product.sku}` : ''}
                   </p>
                 </div>
@@ -510,7 +628,7 @@ export function Products() {
                 <div>
                   <p className="text-nano uppercase tracking-[0.3px] text-ink-tertiary">Estoque</p>
                   <p className="mt-0.5 text-caption font-semibold text-ink">
-                    {product.stock_quantity} un.
+                    {product.stock_quantity} {product.unit}
                     <span className="ml-1 font-normal text-ink-tertiary">
                       (mín. {product.minimum_stock})
                     </span>

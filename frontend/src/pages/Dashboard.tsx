@@ -89,7 +89,7 @@ export function Dashboard() {
 
     if (user.role === 'admin') {
       const [appointments, summary, tutors, services, products, users] = await Promise.all([
-        listAppointments({ date: today, limit: 100 }),
+        listAppointments({ data_inicial: today, limit: 100 }),
         getFinancialSummary(range.start, range.end),
         listTutors({ limit: 1 }),
         listServices({ limit: 1 }),
@@ -108,7 +108,7 @@ export function Dashboard() {
 
     if (user.role === 'attendant') {
       const [appointments, tutors, services, products] = await Promise.all([
-        listAppointments({ date: today, limit: 100 }),
+        listAppointments({ data_inicial: today, limit: 100 }),
         listTutors({ limit: 1 }),
         listServices({ limit: 1 }),
         listProducts({ limit: 1 }),
@@ -139,7 +139,12 @@ export function Dashboard() {
   }
 
   const firstName = (user.name.trim().split(/\s+/)[0] || user.name).replace(/\.+$/, '')
-  const quickLinks = NAV_ITEMS.filter((item) => item.to !== '/' && item.roles.includes(user.role))
+  const quickLinks = NAV_ITEMS.filter(
+    (item) => item.to !== '/' && item.roles.includes(user.role),
+  ).map((item) => ({
+    ...item,
+    children: item.children?.filter((child) => child.roles.includes(user.role)),
+  }))
   const appointments = data?.appointments ?? []
   const statusCounts = appointments.reduce<Record<string, number>>((acc, item) => {
     acc[item.status] = (acc[item.status] ?? 0) + 1
@@ -357,21 +362,47 @@ export function Dashboard() {
               <div className="mt-4 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-1">
                 {quickLinks.map((item) => {
                   const Icon = item.icon
+                  const children = item.children ?? []
                   return (
-                    <Link
+                    <div
                       key={item.to}
-                      to={item.to}
-                      className="group flex min-h-11 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-elevated px-3.5 py-2.5 text-caption font-semibold text-ink transition-colors duration-[var(--duration-fast)] hover:border-accent/40 hover:bg-pressed"
+                      className={
+                        children.length > 0
+                          ? 'rounded-[var(--radius-control)] border border-line bg-elevated p-2 sm:col-span-2 xl:col-span-1'
+                          : ''
+                      }
                     >
-                      <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-card text-accent shadow-[var(--shadow-card)]">
-                        <Icon aria-hidden="true" className="size-[18px]" strokeWidth={1.85} />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      <ArrowRight
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-ink-tertiary transition-transform duration-[var(--duration-fast)] group-hover:translate-x-0.5 group-hover:text-accent"
-                      />
-                    </Link>
+                      <Link
+                        to={item.to}
+                        className="group flex min-h-11 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-elevated px-3.5 py-2.5 text-caption font-semibold text-ink transition-colors duration-[var(--duration-fast)] hover:border-accent/40 hover:bg-pressed"
+                      >
+                        <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-card text-accent shadow-[var(--shadow-card)]">
+                          <Icon aria-hidden="true" className="size-[18px]" strokeWidth={1.85} />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        <ArrowRight
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-ink-tertiary transition-transform duration-[var(--duration-fast)] group-hover:translate-x-0.5 group-hover:text-accent"
+                        />
+                      </Link>
+                      {children.length > 0 ? (
+                        <div className="mt-1.5 grid gap-1 pl-2">
+                          {children.map((child) => (
+                            <Link
+                              key={child.to}
+                              to={child.to}
+                              className="group flex min-h-11 items-center gap-2 rounded-[var(--radius-control)] px-3 py-2 text-micro font-semibold text-ink-secondary transition-colors duration-[var(--duration-fast)] hover:bg-pressed hover:text-ink"
+                            >
+                              <span className="min-w-0 flex-1 truncate">{child.label}</span>
+                              <ArrowRight
+                                aria-hidden="true"
+                                className="size-3.5 shrink-0 text-ink-tertiary group-hover:text-accent"
+                              />
+                            </Link>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   )
                 })}
               </div>

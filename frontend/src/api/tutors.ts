@@ -17,7 +17,9 @@ export interface Pet {
   tutor_id: string
   name: string
   species: string
+  species_id: string
   breed: string | null
+  breed_id: string | null
   size: PetSize
   birth_date: string | null
   weight_kg: string | null
@@ -43,8 +45,8 @@ export interface TutorPayload {
 
 export interface PetPayload {
   name: string
-  species: string
-  breed?: string | null
+  species_id: string
+  breed_id?: string | null
   size: PetSize
   birth_date?: string | null
   weight_kg?: string | null

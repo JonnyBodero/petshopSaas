@@ -86,7 +86,30 @@ criar e filtrar agendamentos e usar o cache de profissionais preenchido por um A
 - `src/lib/format.ts` — formatação pt-BR de moeda, datas/horas, telefone, documentos e rótulos.
 
 Valores monetários trafegam como string decimal com duas casas (`"45.00"`), `start_at` em ISO
-UTC/offset (`toISOString()`) e datas de filtro como `YYYY-MM-DD`.
+UTC/offset (`toISOString()`) e datas de filtro como `YYYY-MM-DD`. Os campos numéricos editáveis
+(pt-BR) aceitam e exibem vírgula (ex.: `189,90`, `12,50`) e normalizam para decimal no backend sem
+conversão por `float`.
+
+## Agenda e cadastros auxiliares
+
+- A agenda filtra por `data_inicial` (obrigatória), `data_final` (opcional), status e
+  profissional, validando `data_final >= data_inicial` no frontend e no backend. Agendamentos com
+  status `agendado` podem ser editados (pet, profissional, data/hora e observações) com
+  revalidação de conflito e de data futura.
+- Produtos usam nomes, categorias e unidades auxiliares por tenant (`product_names`,
+  `product_categories` e `product_units`) e `pack_quantity` (quantidade por embalagem). Pets usam
+  espécies e raças vinculadas (`pet_species` e `pet_breeds`). Despesas financeiras usam descrições
+  e categorias auxiliares (`expense_descriptions` e `expense_categories`).
+- Os selects de nome/categoria/unidade de produto, espécie/raça de pet e descrição/categoria de
+  despesa possuem botão `+` para cadastro rápido em modal, mantendo o formulário principal e já
+  selecionando o item criado. O mesmo hook (`useReferenceCatalog`), API (`AUXILIARY_APIS`) e
+  formulário (`ReferenceNameForm`) são reutilizados nas telas dedicadas de **Tabelas auxiliares**
+  (`/tabelas-auxiliares`), acessíveis pelo menu lateral e pelos atalhos rápidos.
+- Todas as tabelas auxiliares possuem CRUD completo no backend e telas próprias para cadastro,
+  edição, ativação/desativação e exclusão (bloqueada com `409` quando o registro está em uso).
+- A descrição dos lançamentos financeiros de venda/cancelamento é montada a partir dos
+  relacionamentos (pet, tutor, serviço, produtos e quantidades), mantendo o UUID apenas como
+  referência secundária.
 
 ## Docker
 

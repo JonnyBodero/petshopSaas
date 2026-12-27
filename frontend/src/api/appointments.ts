@@ -44,11 +44,19 @@ export interface AppointmentPayload {
 }
 
 export interface AppointmentListParams {
-  date?: string
+  data_inicial?: string
+  data_final?: string
   professional_id?: string
   status?: AppointmentStatus
   limit?: number
   offset?: number
+}
+
+export interface AppointmentUpdatePayload {
+  pet_id?: string
+  professional_id?: string
+  start_at?: string
+  notes?: string | null
 }
 
 export async function listAppointments(
@@ -60,6 +68,17 @@ export async function listAppointments(
 
 export async function createAppointment(payload: AppointmentPayload): Promise<Appointment> {
   const { data } = await apiClient.post<Appointment>('/api/v1/appointments', payload)
+  return data
+}
+
+export async function updateAppointment(
+  appointmentId: string,
+  payload: AppointmentUpdatePayload,
+): Promise<Appointment> {
+  const { data } = await apiClient.patch<Appointment>(
+    `/api/v1/appointments/${appointmentId}`,
+    payload,
+  )
   return data
 }
 

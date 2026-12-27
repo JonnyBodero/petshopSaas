@@ -3,15 +3,21 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
   CalendarDays,
+  Database,
+  Dna,
+  FolderOpen,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
   PawPrint,
+  ReceiptText,
+  Ruler,
   Scissors,
   Settings,
   ShoppingCart,
+  Tags,
   Users,
   X,
 } from 'lucide-react'
@@ -26,6 +32,7 @@ interface NavItem {
   label: string
   icon: typeof LayoutDashboard
   roles: UserRole[]
+  children?: NavItem[]
 }
 
 const ALL_ROLES: UserRole[] = ['admin', 'attendant', 'professional']
@@ -39,6 +46,56 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/produtos', label: 'Produtos e estoque', icon: Package, roles: STAFF_ROLES },
   { to: '/pdv', label: 'PDV', icon: ShoppingCart, roles: STAFF_ROLES },
   { to: '/financeiro', label: 'Financeiro', icon: BarChart3, roles: ['admin'] },
+  {
+    to: '/tabelas-auxiliares',
+    label: 'Tabelas auxiliares',
+    icon: Database,
+    roles: STAFF_ROLES,
+    children: [
+      {
+        to: '/tabelas-auxiliares/produtos/nomes',
+        label: 'Nomes de produto',
+        icon: Package,
+        roles: STAFF_ROLES,
+      },
+      {
+        to: '/tabelas-auxiliares/produtos/categorias',
+        label: 'Categorias de produto',
+        icon: Tags,
+        roles: STAFF_ROLES,
+      },
+      {
+        to: '/tabelas-auxiliares/produtos/unidades',
+        label: 'Unidades de produto',
+        icon: Ruler,
+        roles: STAFF_ROLES,
+      },
+      {
+        to: '/tabelas-auxiliares/pets/especies',
+        label: 'Espécies de pet',
+        icon: PawPrint,
+        roles: STAFF_ROLES,
+      },
+      {
+        to: '/tabelas-auxiliares/pets/racas',
+        label: 'Raças de pet',
+        icon: Dna,
+        roles: STAFF_ROLES,
+      },
+      {
+        to: '/tabelas-auxiliares/financeiro/descricoes',
+        label: 'Descrições de despesa',
+        icon: ReceiptText,
+        roles: ['admin'],
+      },
+      {
+        to: '/tabelas-auxiliares/financeiro/categorias',
+        label: 'Categorias de despesa',
+        icon: FolderOpen,
+        roles: ['admin'],
+      },
+    ],
+  },
   { to: '/usuarios', label: 'Usuários', icon: Users, roles: ['admin'] },
   { to: '/configuracoes', label: 'Configurações', icon: Settings, roles: ['admin'] },
 ]
@@ -97,32 +154,67 @@ function SidebarContent({
       <nav aria-label="Navegação principal" className="flex-1 space-y-1 overflow-y-auto px-3 pb-4">
         {items.map((item) => {
           const Icon = item.icon
+          const children = item.children ?? []
           return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                [
-                  'flex min-h-11 items-center gap-3 rounded-[var(--radius-control)] px-3 py-2.5 text-caption font-semibold transition-colors duration-[var(--duration-fast)]',
-                  isActive
-                    ? 'bg-pressed text-ink'
-                    : 'text-ink-secondary hover:bg-pressed/60 hover:text-ink',
-                ].join(' ')
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon
-                    aria-hidden="true"
-                    className={`size-[18px] shrink-0 ${isActive ? 'text-accent' : ''}`}
-                    strokeWidth={1.85}
-                  />
-                  <span className="truncate">{item.label}</span>
-                </>
-              )}
-            </NavLink>
+            <div key={item.to}>
+              <NavLink
+                to={item.to}
+                end={item.to === '/'}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  [
+                    'flex min-h-11 items-center gap-3 rounded-[var(--radius-control)] px-3 py-2.5 text-caption font-semibold transition-colors duration-[var(--duration-fast)]',
+                    isActive
+                      ? 'bg-pressed text-ink'
+                      : 'text-ink-secondary hover:bg-pressed/60 hover:text-ink',
+                  ].join(' ')
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      aria-hidden="true"
+                      className={`size-[18px] shrink-0 ${isActive ? 'text-accent' : ''}`}
+                      strokeWidth={1.85}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </>
+                )}
+              </NavLink>
+              {children.length > 0 ? (
+                <div className="ml-4 mt-1 space-y-1 border-l border-line pl-2">
+                  {children.map((child) => {
+                    const ChildIcon = child.icon
+                    return (
+                      <NavLink
+                        key={child.to}
+                        to={child.to}
+                        onClick={onNavigate}
+                        className={({ isActive }) =>
+                          [
+                            'flex min-h-11 items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-micro font-semibold transition-colors duration-[var(--duration-fast)]',
+                            isActive
+                              ? 'bg-pressed text-ink'
+                              : 'text-ink-secondary hover:bg-pressed/60 hover:text-ink',
+                          ].join(' ')
+                        }
+                      >
+                        {({ isActive }) => (
+                          <>
+                            <ChildIcon
+                              aria-hidden="true"
+                              className={`size-4 shrink-0 ${isActive ? 'text-accent' : ''}`}
+                              strokeWidth={1.85}
+                            />
+                            <span className="truncate">{child.label}</span>
+                          </>
+                        )}
+                      </NavLink>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
           )
         })}
       </nav>
@@ -182,9 +274,13 @@ export function AppLayout() {
     return null
   }
 
-  const items = NAV_ITEMS.filter((item) => item.roles.includes(user.role))
+  const items = NAV_ITEMS.filter((item) => item.roles.includes(user.role)).map((item) => ({
+    ...item,
+    children: item.children?.filter((child) => child.roles.includes(user.role)),
+  }))
+  const allItems = items.flatMap((item) => [item, ...(item.children ?? [])])
   const current =
-    [...items]
+    [...allItems]
       .sort((a, b) => b.to.length - a.to.length)
       .find((item) => (item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to))) ?? null
 

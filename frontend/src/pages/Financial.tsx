@@ -10,6 +10,7 @@ import {
   type FinancialEntryType,
   type FinancialSummary,
 } from '../api/financial'
+import { AUXILIARY_APIS } from '../api/references'
 import { Alert } from '../components/ui/Alert'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -19,7 +20,10 @@ import { LoadingState } from '../components/ui/LoadingState'
 import { Modal } from '../components/ui/Modal'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Pagination } from '../components/ui/Pagination'
+import { QuickCreateModal } from '../components/ui/QuickCreateModal'
+import { QuickSelect } from '../components/ui/QuickSelect'
 import { useAsyncData } from '../hooks/useAsyncData'
+import { useReferenceCatalog } from '../hooks/useReferenceCatalog'
 import {
   ENTRY_TYPE_TONES,
   formatCurrency,
@@ -39,23 +43,27 @@ function ExpenseFormModal({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [description, setDescription] = useState('')
-  const [category, setCategory] = useState('')
+  const [descriptionId, setDescriptionId] = useState('')
+  const [categoryId, setCategoryId] = useState('')
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(toLocalDateString())
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [quickCreate, setQuickCreate] = useState<'description' | 'category' | null>(null)
+
+  const descriptionsCatalog = useReferenceCatalog(AUXILIARY_APIS.expenseDescriptions)
+  const categoriesCatalog = useReferenceCatalog(AUXILIARY_APIS.expenseCategories)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
     const errors: Record<string, string> = {}
-    if (!description.trim()) errors.description = 'Informe a descrição da despesa.'
-    if (!category.trim()) errors.category = 'Informe a categoria.'
+    if (!descriptionId) errors.description_id = 'Selecione ou cadastre uma descrição.'
+    if (!categoryId) errors.category_id = 'Selecione ou cadastre uma categoria.'
     const normalizedAmount = normalizeMoneyInput(amount)
-    if (!normalizedAmount || Number(normalizedAmount) <= 0) {
-      errors.amount = 'Informe um valor maior que zero (ex.: 240.00).'
+    if (!normalizedAmount || normalizedAmount === '0.00') {
+      errors.amount = 'Informe um valor maior que zero (ex.: 240,00).'
     }
     if (!date) errors.date = 'Informe a data da despesa.'
     setFieldErrors(errors)
@@ -64,8 +72,8 @@ function ExpenseFormModal({
     setIsSubmitting(true)
     try {
       await createExpense({
-        description: description.trim(),
-        category: category.trim(),
+        description_id: descriptionId,
+        category_id: categoryId,
         amount: normalizedAmount,
         date,
       })
@@ -81,64 +89,129 @@ function ExpenseFormModal({
   }
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Nova despesa"
-      description="Despesas são imutáveis no MVP e entram no resumo financeiro pela data informada."
-    >
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
-        <TextInput
-          label="Descrição"
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          error={fieldErrors.description || undefined}
-          placeholder="Ex.: Energia elétrica"
-          required
-          disabled={isSubmitting}
-        />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <TextInput
-            label="Categoria"
-            value={category}
-            onChange={(event) => setCategory(event.target.value)}
-            error={fieldErrors.category || undefined}
-            placeholder="Ex.: Utilidades"
-            required
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        title="Nova despesa"
+        description="Despesas são imutáveis no MVP e entram no resumo financeiro pela data informada."
+      >
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <QuickSelect
+            label="Descrição"
+            value={descriptionId}
+            onChange={(value) => {
+              setDescriptionId(value)
+              setFieldErrors((current) => ({
+                ...current,
+                description_id: '',
+                description: '',
+              }))
+            }}
+            options={descriptionsCatalog.items}
+            placeholder={
+              descriptionsCatalog.isLoading
+                ? 'Carregando descrições...'
+                : 'Selecione a descrição'
+            }
+            error={fieldErrors.description_id || fieldErrors.description || undefined}
             disabled={isSubmitting}
-          />
-          <TextInput
-            label="Valor (R$)"
-            inputMode="decimal"
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-            error={getFieldError(fieldErrors, 'amount') || undefined}
-            placeholder="240.00"
+            onQuickAdd={() => setQuickCreate('description')}
+            quickAddLabel="Cadastrar nova descrição de despesa"
             required
-            disabled={isSubmitting}
           />
-          <TextInput
-            label="Data"
-            type="date"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            error={fieldErrors.date || undefined}
-            required
-            disabled={isSubmitting}
-            containerClassName="sm:col-span-2"
-          />
-        </div>
-        {formError ? <Alert tone="error">{formError}</Alert> : null}
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Lançando...' : 'Lançar despesa'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <QuickSelect
+              label="Categoria"
+              value={categoryId}
+              onChange={(value) => {
+                setCategoryId(value)
+                setFieldErrors((current) => ({
+                  ...current,
+                  category_id: '',
+                  category: '',
+                }))
+              }}
+              options={categoriesCatalog.items}
+              placeholder={
+                categoriesCatalog.isLoading
+                  ? 'Carregando categorias...'
+                  : 'Selecione a categoria'
+              }
+              error={fieldErrors.category_id || fieldErrors.category || undefined}
+              disabled={isSubmitting}
+              onQuickAdd={() => setQuickCreate('category')}
+              quickAddLabel="Cadastrar nova categoria de despesa"
+              required
+            />
+            <TextInput
+              label="Valor (R$)"
+              inputMode="decimal"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              error={getFieldError(fieldErrors, 'amount') || undefined}
+              placeholder="240,00"
+              required
+              disabled={isSubmitting}
+            />
+            <TextInput
+              label="Data"
+              type="date"
+              value={date}
+              onChange={(event) => setDate(event.target.value)}
+              error={fieldErrors.date || undefined}
+              required
+              disabled={isSubmitting}
+              containerClassName="sm:col-span-2"
+            />
+          </div>
+          {descriptionsCatalog.error ? (
+            <Alert tone="error">
+              Não foi possível carregar as descrições: {descriptionsCatalog.error}
+            </Alert>
+          ) : null}
+          {categoriesCatalog.error ? (
+            <Alert tone="error">
+              Não foi possível carregar as categorias: {categoriesCatalog.error}
+            </Alert>
+          ) : null}
+          {formError ? <Alert tone="error">{formError}</Alert> : null}
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? 'Lançando...' : 'Lançar despesa'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <QuickCreateModal
+        open={quickCreate === 'description'}
+        title="Nova descrição de despesa"
+        label="Nome da descrição"
+        placeholder="Ex.: Energia elétrica"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => descriptionsCatalog.create(name)}
+        onCreated={(item) => {
+          setDescriptionId(item.id)
+          setFieldErrors((errors) => ({ ...errors, description_id: '', description: '' }))
+        }}
+      />
+      <QuickCreateModal
+        open={quickCreate === 'category'}
+        title="Nova categoria de despesa"
+        label="Nome da categoria"
+        placeholder="Ex.: Utilidades"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => categoriesCatalog.create(name)}
+        onCreated={(item) => {
+          setCategoryId(item.id)
+          setFieldErrors((errors) => ({ ...errors, category_id: '', category: '' }))
+        }}
+      />
+    </>
   )
 }
 
@@ -377,7 +450,14 @@ export function Financial() {
                   <p className="mt-1 text-micro text-ink-tertiary">
                     {entry.category ? `${entry.category} · ` : ''}
                     {formatDateTime(entry.occurred_at)}
-                    {entry.source_sale_id ? ` · Venda ${entry.source_sale_id.slice(0, 8)}` : ''}
+                    {entry.source_sale_id ? (
+                      <>
+                        {' · '}
+                        <span title={`Venda ${entry.source_sale_id}`}>
+                          Venda {entry.source_sale_id.slice(0, 8)}
+                        </span>
+                      </>
+                    ) : null}
                   </p>
                 </div>
                 <span

@@ -6,7 +6,9 @@ export type FinancialEntryType = 'revenue' | 'reversal' | 'expense'
 export interface FinancialEntry {
   id: string
   entry_type: FinancialEntryType
+  description_id: string | null
   description: string
+  category_id: string | null
   category: string | null
   amount: string
   occurred_at: string
@@ -24,8 +26,8 @@ export interface FinancialSummary {
 }
 
 export interface ExpensePayload {
-  description: string
-  category: string
+  description_id: string
+  category_id: string
   amount: string
   date: string
 }

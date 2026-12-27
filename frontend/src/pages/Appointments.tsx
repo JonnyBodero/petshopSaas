@@ -12,9 +12,11 @@ import {
   APPOINTMENT_TRANSITIONS,
   createAppointment,
   listAppointments,
+  updateAppointment,
   updateAppointmentStatus,
   type Appointment,
   type AppointmentStatus,
+  type AppointmentUpdatePayload,
 } from '../api/appointments'
 import { cacheProfessionals, getCachedProfessionals, listUsers, type ProfessionalSummary } from '../api/users'
 import { parseApiError } from '../api/errors'
@@ -38,6 +40,7 @@ import {
   formatDate,
   formatDateTime,
   formatTime,
+  isoToLocalDateTimeInputValue,
   toLocalDateString,
   toLocalDateTimeInputValue,
 } from '../lib/format'
@@ -298,16 +301,184 @@ function CreateAppointmentModal({
   )
 }
 
+function EditAppointmentModal({
+  appointment,
+  professionals,
+  onClose,
+  onSaved,
+}: {
+  appointment: Appointment
+  professionals: ProfessionalSummary[]
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [petId, setPetId] = useState(appointment.pet_id)
+  const [professionalId, setProfessionalId] = useState(appointment.professional_id)
+  const [startAt, setStartAt] = useState(() =>
+    isoToLocalDateTimeInputValue(appointment.start_at),
+  )
+  const [notes, setNotes] = useState(appointment.notes ?? '')
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [formError, setFormError] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const petsState = useAsyncData(
+    () => listTutorPets(appointment.tutor_id, { limit: 100 }),
+    appointment.tutor_id,
+  )
+  const pets = petsState.data?.items ?? []
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setFormError(null)
+    const errors: Record<string, string> = {}
+    if (!petId) errors.pet_id = 'Selecione o pet.'
+    if (!professionalId.trim()) errors.professional_id = 'Selecione o profissional.'
+    if (!startAt) errors.start_at = 'Informe data e hora de início.'
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) return
+
+    const isoStart = dateInputToIso(startAt)
+    if (Number.isNaN(new Date(isoStart).getTime())) {
+      setFieldErrors({ start_at: 'Data/hora inválida.' })
+      return
+    }
+
+    const payload: AppointmentUpdatePayload = {
+      pet_id: petId,
+      professional_id: professionalId.trim(),
+      start_at: isoStart,
+      notes: notes.trim() || null,
+    }
+    setIsSubmitting(true)
+    try {
+      await updateAppointment(appointment.id, payload)
+      onSaved()
+      onClose()
+    } catch (error: unknown) {
+      const parsed = parseApiError(error)
+      setFieldErrors(parsed.fields)
+      setFormError(parsed.message)
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Editar agendamento"
+      description="Altere pet, profissional e data/hora. Conflitos de horário e o status atual são revalidados."
+      size="lg"
+    >
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <div className="rounded-[var(--radius-control)] border border-line bg-elevated px-3.5 py-3 text-caption text-ink-secondary">
+          <p>
+            <span className="font-semibold text-ink">Tutor:</span> {appointment.tutor.name}
+          </p>
+          <p className="mt-1">
+            <span className="font-semibold text-ink">Serviço:</span>{' '}
+            {appointment.service.name} · {appointment.duration_minutes} min
+          </p>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SelectInput
+            label="Pet"
+            value={petId}
+            onChange={(event) => setPetId(event.target.value)}
+            error={fieldErrors.pet_id || undefined}
+            hint={petsState.isLoading ? 'Carregando...' : undefined}
+            required
+            disabled={isSubmitting || petsState.isLoading}
+          >
+            <option value="">Selecione o pet</option>
+            {pets.map((pet) => (
+              <option key={pet.id} value={pet.id}>
+                {pet.name} · {pet.species}
+              </option>
+            ))}
+          </SelectInput>
+
+          {professionals.length > 0 ? (
+            <SelectInput
+              label="Profissional"
+              value={professionalId}
+              onChange={(event) => setProfessionalId(event.target.value)}
+              error={fieldErrors.professional_id || undefined}
+              required
+              disabled={isSubmitting}
+            >
+              <option value="">Selecione o profissional</option>
+              {professionals.map((professional) => (
+                <option key={professional.id} value={professional.id}>
+                  {professional.name}
+                </option>
+              ))}
+            </SelectInput>
+          ) : (
+            <TextInput
+              label="ID do profissional"
+              value={professionalId}
+              onChange={(event) => setProfessionalId(event.target.value)}
+              error={fieldErrors.professional_id || undefined}
+              placeholder="00000000-0000-0000-0000-000000000000"
+              required
+              disabled={isSubmitting}
+            />
+          )}
+
+          <TextInput
+            label="Início"
+            type="datetime-local"
+            value={startAt}
+            onChange={(event) => setStartAt(event.target.value)}
+            error={fieldErrors.start_at || undefined}
+            required
+            disabled={isSubmitting}
+          />
+        </div>
+
+        <TextAreaInput
+          label="Observações"
+          value={notes}
+          onChange={(event) => setNotes(event.target.value)}
+          placeholder="Ex.: pet ansioso, alergias, preferências..."
+          error={fieldErrors.notes || undefined}
+          disabled={isSubmitting}
+        />
+
+        {petsState.error ? (
+          <Alert tone="error">Não foi possível carregar os pets: {petsState.error}</Alert>
+        ) : null}
+        {formError ? <Alert tone="error">{formError}</Alert> : null}
+
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
+            Cancelar
+          </Button>
+          <Button type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Salvando...' : 'Salvar alterações'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export function Appointments() {
   const { user } = useAuth()
   const isProfessional = user?.role === 'professional'
   const isStaff = user?.role === 'admin' || user?.role === 'attendant'
 
-  const [date, setDate] = useState(toLocalDateString())
+  const [startDate, setStartDate] = useState(toLocalDateString())
+  const [endDate, setEndDate] = useState('')
   const [statusFilter, setStatusFilter] = useState<'' | AppointmentStatus>('')
   const [professionalFilter, setProfessionalFilter] = useState('')
   const [page, setPage] = useState(1)
   const [createOpen, setCreateOpen] = useState(false)
+  const [editTarget, setEditTarget] = useState<Appointment | null>(null)
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null)
   const [updatingId, setUpdatingId] = useState<string | null>(null)
   const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null)
@@ -327,15 +498,38 @@ export function Appointments() {
 
   const professionals = professionalsState.data?.items ?? []
 
+  const periodError = isProfessional
+    ? null
+    : !startDate
+      ? 'Informe a data inicial.'
+      : endDate && endDate < startDate
+        ? 'A data final deve ser maior ou igual à data inicial.'
+        : null
+
   const appointmentsState = useAsyncData(
-    () =>
-      listAppointments({
-        ...(isProfessional ? {} : { date, professional_id: professionalFilter || undefined }),
+    () => {
+      if (periodError) {
+        return Promise.resolve({
+          items: [] as Appointment[],
+          total: 0,
+          limit: PAGE_SIZE,
+          offset: 0,
+        })
+      }
+      return listAppointments({
+        ...(isProfessional
+          ? {}
+          : {
+              data_inicial: startDate,
+              ...(endDate ? { data_final: endDate } : {}),
+              professional_id: professionalFilter || undefined,
+            }),
         status: statusFilter || undefined,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
-      }),
-    `${user?.role ?? 'anon'}-${date}-${statusFilter}-${professionalFilter}-${page}`,
+      })
+    },
+    `${user?.role ?? 'anon'}-${startDate}-${endDate}-${statusFilter}-${professionalFilter}-${page}`,
   )
 
   async function changeStatus(appointment: Appointment, status: AppointmentStatus) {
@@ -371,7 +565,7 @@ export function Appointments() {
         description={
           isProfessional
             ? 'Seus atendimentos de hoje. Atualize o status conforme o serviço avança.'
-            : 'Organize os atendimentos do dia, acompanhe status e evite conflitos de horário.'
+            : 'Organize os atendimentos por período, acompanhe status e evite conflitos de horário.'
         }
         actions={
           isStaff ? (
@@ -401,21 +595,43 @@ export function Appointments() {
       ) : null}
 
       <section className="mb-5 rounded-[var(--radius-feature)] border border-line bg-card p-4 shadow-[var(--shadow-card)] sm:p-5">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           {!isProfessional ? (
             <div>
-              <label htmlFor="agenda-date" className="mb-1.5 block text-caption font-semibold text-ink">
-                Data
+              <label htmlFor="agenda-start-date" className="mb-1.5 block text-caption font-semibold text-ink">
+                Data inicial
               </label>
               <input
-                id="agenda-date"
+                id="agenda-start-date"
                 type="date"
-                value={date}
+                required
+                value={startDate}
+                aria-invalid={!startDate ? 'true' : 'false'}
                 onChange={(event) => {
-                  setDate(event.target.value)
+                  setStartDate(event.target.value)
                   setPage(1)
                 }}
-                className={controlClass(false)}
+                className={controlClass(!startDate)}
+              />
+            </div>
+          ) : null}
+
+          {!isProfessional ? (
+            <div>
+              <label htmlFor="agenda-end-date" className="mb-1.5 block text-caption font-semibold text-ink">
+                Data final
+              </label>
+              <input
+                id="agenda-end-date"
+                type="date"
+                value={endDate}
+                min={startDate || undefined}
+                aria-invalid={periodError ? 'true' : 'false'}
+                onChange={(event) => {
+                  setEndDate(event.target.value)
+                  setPage(1)
+                }}
+                className={controlClass(Boolean(periodError))}
               />
             </div>
           ) : null}
@@ -459,7 +675,8 @@ export function Appointments() {
               <Button
                 variant="secondary"
                 onClick={() => {
-                  setDate(toLocalDateString())
+                  setStartDate(toLocalDateString())
+                  setEndDate('')
                   setStatusFilter('')
                   setProfessionalFilter('')
                   setPage(1)
@@ -472,6 +689,11 @@ export function Appointments() {
             </div>
           ) : null}
         </div>
+        {periodError ? (
+          <p role="alert" className="mt-3 text-caption text-danger">
+            {periodError}
+          </p>
+        ) : null}
       </section>
 
       {appointmentsState.error ? (
@@ -492,7 +714,7 @@ export function Appointments() {
           icon={<CalendarDays aria-hidden="true" className="size-5" />}
           title="Nenhum agendamento encontrado"
           description={
-            statusFilter || professionalFilter
+            statusFilter || professionalFilter || endDate
               ? 'Tente ajustar os filtros para ver outros atendimentos.'
               : isProfessional
                 ? 'Você não tem atendimentos atribuídos a você hoje.'
@@ -573,6 +795,15 @@ export function Appointments() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+                    {isStaff && appointment.status === 'agendado' ? (
+                      <Button
+                        variant="secondary"
+                        disabled={isUpdating}
+                        onClick={() => setEditTarget(appointment)}
+                      >
+                        Editar
+                      </Button>
+                    ) : null}
                     {transitions.length === 0 ? (
                       <span className="text-micro text-ink-tertiary">
                         {appointment.status === 'concluido'
@@ -629,6 +860,18 @@ export function Appointments() {
           onClose={() => setCreateOpen(false)}
           onCreated={() => {
             setFeedback({ tone: 'success', message: 'Agendamento criado com sucesso.' })
+            appointmentsState.reload()
+          }}
+        />
+      ) : null}
+
+      {editTarget && isStaff ? (
+        <EditAppointmentModal
+          appointment={editTarget}
+          professionals={professionals}
+          onClose={() => setEditTarget(null)}
+          onSaved={() => {
+            setFeedback({ tone: 'success', message: 'Agendamento atualizado com sucesso.' })
             appointmentsState.reload()
           }}
         />

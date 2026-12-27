@@ -19,6 +19,14 @@ export function dateInputToIso(value: string): string {
   return new Date(value).toISOString()
 }
 
+export function isoToLocalDateTimeInputValue(value: string): string {
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    return ''
+  }
+  return toLocalDateTimeInputValue(parsed)
+}
+
 export function parseLocalDate(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) {
@@ -110,10 +118,43 @@ export function monthRange(reference: Date = new Date()): { start: string; end: 
   return { start: toLocalDateString(start), end: toLocalDateString(reference) }
 }
 
+export function formatDecimal(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') {
+    return '—'
+  }
+  const trimmed = value.trim()
+  if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    return value
+  }
+  const [whole, decimals = '00'] = trimmed.split('.')
+  const padded = decimals.padEnd(2, '0').slice(0, 2)
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  return `${grouped},${padded}`
+}
+
+export function formatDecimalInput(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') {
+    return ''
+  }
+  return value.trim().replace('.', ',')
+}
+
 export function normalizeMoneyInput(value: string): string | null {
-  const normalized = value.trim().replace(',', '.')
-  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) {
+  const raw = value.trim().replace(/\s+/g, '')
+  if (!raw) {
     return null
+  }
+  let normalized: string
+  if (raw.includes(',')) {
+    if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,2}$/.test(raw)) {
+      return null
+    }
+    normalized = raw.replace(/\./g, '').replace(',', '.')
+  } else {
+    if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+      return null
+    }
+    normalized = raw
   }
   const [whole, decimals = ''] = normalized.split('.')
   return `${whole}.${decimals.padEnd(2, '0').slice(0, 2)}`

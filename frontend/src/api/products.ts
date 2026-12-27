@@ -5,14 +5,19 @@ export type StockMovementType = 'entry' | 'adjustment' | 'sale_out' | 'sale_retu
 
 export interface Product {
   id: string
+  name_id: string
   name: string
   sku: string | null
   category: string
+  category_id: string
   price: string
   stock_quantity: number
   minimum_stock: number
   is_active: boolean
   low_stock: boolean
+  unit_id: string
+  unit: string
+  pack_quantity: number
 }
 
 export interface StockMovement {
@@ -28,20 +33,24 @@ export interface StockMovement {
 }
 
 export interface ProductPayload {
-  name: string
+  name_id: string
   sku?: string | null
-  category: string
+  category_id: string
   price: string
   stock_quantity?: number
   minimum_stock?: number
+  unit_id: string
+  pack_quantity: number
 }
 
 export interface ProductUpdatePayload {
-  name: string
+  name_id: string
   sku?: string | null
-  category: string
+  category_id: string
   price: string
   minimum_stock: number
+  unit_id: string
+  pack_quantity: number
 }
 
 export interface StockMovementPayload {

@@ -21,7 +21,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Pagination } from '../components/ui/Pagination'
 import { useAsyncData } from '../hooks/useAsyncData'
 import { useAuth } from '../hooks/useAuth'
-import { formatCurrency, normalizeMoneyInput } from '../lib/format'
+import { formatCurrency, formatDecimalInput, normalizeMoneyInput } from '../lib/format'
 
 const PAGE_SIZE = 20
 
@@ -38,9 +38,9 @@ function ServiceFormModal({
   const [duration, setDuration] = useState(
     service ? String(service.estimated_duration_minutes) : '60',
   )
-  const [priceSmall, setPriceSmall] = useState(service?.price_small ?? '')
-  const [priceMedium, setPriceMedium] = useState(service?.price_medium ?? '')
-  const [priceLarge, setPriceLarge] = useState(service?.price_large ?? '')
+  const [priceSmall, setPriceSmall] = useState(formatDecimalInput(service?.price_small))
+  const [priceMedium, setPriceMedium] = useState(formatDecimalInput(service?.price_medium))
+  const [priceLarge, setPriceLarge] = useState(formatDecimalInput(service?.price_large))
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -57,9 +57,9 @@ function ServiceFormModal({
     const small = normalizeMoneyInput(priceSmall)
     const medium = normalizeMoneyInput(priceMedium)
     const large = normalizeMoneyInput(priceLarge)
-    if (!small) errors.price_small = 'Informe um preço válido (ex.: 45.00).'
-    if (!medium) errors.price_medium = 'Informe um preço válido (ex.: 60.00).'
-    if (!large) errors.price_large = 'Informe um preço válido (ex.: 80.00).'
+    if (!small) errors.price_small = 'Informe um preço válido (ex.: 45,00).'
+    if (!medium) errors.price_medium = 'Informe um preço válido (ex.: 60,00).'
+    if (!large) errors.price_large = 'Informe um preço válido (ex.: 80,00).'
     setFieldErrors(errors)
     if (Object.keys(errors).length > 0 || !small || !medium || !large) return
 
@@ -126,7 +126,7 @@ function ServiceFormModal({
             value={priceSmall}
             onChange={(event) => setPriceSmall(event.target.value)}
             error={getFieldError(fieldErrors, 'price_small') || undefined}
-            placeholder="45.00"
+            placeholder="45,00"
             required
             disabled={isSubmitting}
           />
@@ -136,7 +136,7 @@ function ServiceFormModal({
             value={priceMedium}
             onChange={(event) => setPriceMedium(event.target.value)}
             error={fieldErrors.price_medium || undefined}
-            placeholder="60.00"
+            placeholder="60,00"
             required
             disabled={isSubmitting}
           />
@@ -146,7 +146,7 @@ function ServiceFormModal({
             value={priceLarge}
             onChange={(event) => setPriceLarge(event.target.value)}
             error={fieldErrors.price_large || undefined}
-            placeholder="80.00"
+            placeholder="80,00"
             required
             disabled={isSubmitting}
             containerClassName="sm:col-span-2"

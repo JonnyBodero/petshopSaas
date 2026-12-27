@@ -14,6 +14,7 @@ import { AuthProvider } from './contexts/AuthContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { useAuth } from './hooks/useAuth'
 import { Appointments } from './pages/Appointments'
+import { AuxiliaryReferencePage, AuxiliaryTables } from './pages/AuxiliaryTables'
 import { ChangePassword } from './pages/ChangePassword'
 import { Dashboard } from './pages/Dashboard'
 import { Financial } from './pages/Financial'
@@ -169,6 +170,22 @@ function AppRoutes() {
             element={
               <RequireRole roles={ADMIN_ROLES}>
                 <Financial />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/tabelas-auxiliares"
+            element={
+              <RequireRole roles={STAFF_ROLES}>
+                <AuxiliaryTables />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="/tabelas-auxiliares/:section/:key"
+            element={
+              <RequireRole roles={STAFF_ROLES}>
+                <AuxiliaryReferencePage />
               </RequireRole>
             }
           />

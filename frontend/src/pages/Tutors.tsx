@@ -32,6 +32,7 @@ import {
   type Tutor,
   type TutorPayload,
 } from '../api/tutors'
+import { AUXILIARY_APIS } from '../api/references'
 import { Alert } from '../components/ui/Alert'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -46,8 +47,18 @@ import { LoadingState } from '../components/ui/LoadingState'
 import { Modal } from '../components/ui/Modal'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Pagination } from '../components/ui/Pagination'
+import { QuickCreateModal } from '../components/ui/QuickCreateModal'
+import { QuickSelect } from '../components/ui/QuickSelect'
 import { useAsyncData } from '../hooks/useAsyncData'
-import { formatCurrency, formatDate, formatDateTime, normalizeMoneyInput } from '../lib/format'
+import { useReferenceCatalog } from '../hooks/useReferenceCatalog'
+import {
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  formatDecimal,
+  formatDecimalInput,
+  normalizeMoneyInput,
+} from '../lib/format'
 
 const PAGE_SIZE = 20
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -172,35 +183,47 @@ function PetFormModal({
   onSaved: () => void
 }) {
   const [name, setName] = useState(pet?.name ?? '')
-  const [species, setSpecies] = useState(pet?.species ?? '')
-  const [breed, setBreed] = useState(pet?.breed ?? '')
+  const [speciesId, setSpeciesId] = useState(pet?.species_id ?? '')
+  const [breedId, setBreedId] = useState(pet?.breed_id ?? '')
   const [size, setSize] = useState<PetSize | ''>(pet?.size ?? '')
   const [birthDate, setBirthDate] = useState(pet?.birth_date ?? '')
-  const [weightKg, setWeightKg] = useState(pet?.weight_kg ?? '')
+  const [weightKg, setWeightKg] = useState(formatDecimalInput(pet?.weight_kg))
   const [healthNotes, setHealthNotes] = useState(pet?.health_notes ?? '')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [quickCreate, setQuickCreate] = useState<'species' | 'breed' | null>(null)
+
+  const speciesCatalog = useReferenceCatalog(AUXILIARY_APIS.petSpecies)
+  const breedsCatalog = useReferenceCatalog(AUXILIARY_APIS.petBreeds, {
+    speciesId,
+    enabled: Boolean(speciesId),
+  })
+
+  const speciesOptions = speciesCatalog.items
+  const breedOptions = breedsCatalog.items
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setFormError(null)
     const errors: Record<string, string> = {}
     if (!name.trim()) errors.name = 'Informe o nome do pet.'
-    if (!species.trim()) errors.species = 'Informe a espécie.'
+    if (!speciesId) errors.species_id = 'Selecione ou cadastre uma espécie.'
     if (!size) errors.size = 'Selecione o porte.'
     let normalizedWeight: string | null = null
     if (weightKg.trim()) {
       normalizedWeight = normalizeMoneyInput(weightKg)
-      if (!normalizedWeight) errors.weight_kg = 'Peso inválido. Use até duas casas decimais.'
+      if (!normalizedWeight) {
+        errors.weight_kg = 'Peso inválido. Use vírgula ou ponto com até duas casas decimais.'
+      }
     }
     setFieldErrors(errors)
     if (Object.keys(errors).length > 0) return
 
     const payload: PetPayload = {
       name: name.trim(),
-      species: species.trim(),
-      breed: breed.trim() || null,
+      species_id: speciesId,
+      breed_id: breedId || null,
       size: size as PetSize,
       birth_date: birthDate || null,
       weight_kg: normalizedWeight,
@@ -225,91 +248,150 @@ function PetFormModal({
   }
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={pet ? 'Editar pet' : 'Novo pet'}
-      description="Dados usados em agenda, histórico e cálculo de preços por porte."
-      size="lg"
-    >
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <TextInput
-            label="Nome"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            error={fieldErrors.name || undefined}
-            placeholder="Ex.: Rex"
-            required
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        title={pet ? 'Editar pet' : 'Novo pet'}
+        description="Dados usados em agenda, histórico e cálculo de preços por porte."
+        size="lg"
+      >
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextInput
+              label="Nome"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              error={fieldErrors.name || undefined}
+              placeholder="Ex.: Rex"
+              required
+              disabled={isSubmitting}
+            />
+            <QuickSelect
+              label="Espécie"
+              value={speciesId}
+              onChange={(value) => {
+                setSpeciesId(value)
+                setBreedId('')
+                setFieldErrors((current) => ({ ...current, species_id: '', species: '', breed_id: '' }))
+              }}
+              options={speciesOptions}
+              placeholder={speciesCatalog.isLoading ? 'Carregando espécies...' : 'Selecione a espécie'}
+              error={fieldErrors.species_id || fieldErrors.species || undefined}
+              disabled={isSubmitting}
+              onQuickAdd={() => setQuickCreate('species')}
+              quickAddLabel="Cadastrar nova espécie"
+              required
+            />
+            <QuickSelect
+              label="Raça"
+              value={breedId}
+              onChange={(value) => {
+                setBreedId(value)
+                setFieldErrors((current) => ({ ...current, breed_id: '', breed: '' }))
+              }}
+              options={breedOptions}
+              placeholder={
+                !speciesId
+                  ? 'Selecione uma espécie primeiro'
+                  : breedsCatalog.isLoading
+                    ? 'Carregando raças...'
+                    : 'Selecione a raça (opcional)'
+              }
+              error={fieldErrors.breed_id || fieldErrors.breed || undefined}
+              hint={!speciesId ? 'Escolha a espécie primeiro' : undefined}
+              disabled={!speciesId || isSubmitting || breedsCatalog.isLoading}
+              quickAddDisabled={!speciesId}
+              onQuickAdd={() => setQuickCreate('breed')}
+              quickAddLabel="Cadastrar nova raça"
+            />
+            <SelectInput
+              label="Porte"
+              value={size}
+              onChange={(event) => setSize(event.target.value as PetSize | '')}
+              error={fieldErrors.size || undefined}
+              required
+              disabled={isSubmitting}
+            >
+              <option value="">Selecione o porte</option>
+              <option value="small">Pequeno</option>
+              <option value="medium">Médio</option>
+              <option value="large">Grande</option>
+            </SelectInput>
+            <TextInput
+              label="Data de nascimento"
+              type="date"
+              value={birthDate}
+              onChange={(event) => setBirthDate(event.target.value)}
+              error={fieldErrors.birth_date || undefined}
+              disabled={isSubmitting}
+            />
+            <TextInput
+              label="Peso (kg)"
+              inputMode="decimal"
+              value={weightKg}
+              onChange={(event) => setWeightKg(event.target.value)}
+              error={fieldErrors.weight_kg || undefined}
+              placeholder="Ex.: 12,50"
+              disabled={isSubmitting}
+            />
+          </div>
+          <TextAreaInput
+            label="Observações de saúde"
+            value={healthNotes}
+            onChange={(event) => setHealthNotes(event.target.value)}
+            error={fieldErrors.health_notes || undefined}
+            placeholder="Alergias, medicações, cuidados especiais..."
             disabled={isSubmitting}
           />
-          <TextInput
-            label="Espécie"
-            value={species}
-            onChange={(event) => setSpecies(event.target.value)}
-            error={fieldErrors.species || undefined}
-            placeholder="Ex.: cachorro"
-            required
-            disabled={isSubmitting}
-          />
-          <TextInput
-            label="Raça"
-            value={breed}
-            onChange={(event) => setBreed(event.target.value)}
-            error={fieldErrors.breed || undefined}
-            placeholder="Ex.: SRD"
-            disabled={isSubmitting}
-          />
-          <SelectInput
-            label="Porte"
-            value={size}
-            onChange={(event) => setSize(event.target.value as PetSize | '')}
-            error={fieldErrors.size || undefined}
-            required
-            disabled={isSubmitting}
-          >
-            <option value="">Selecione o porte</option>
-            <option value="small">Pequeno</option>
-            <option value="medium">Médio</option>
-            <option value="large">Grande</option>
-          </SelectInput>
-          <TextInput
-            label="Data de nascimento"
-            type="date"
-            value={birthDate}
-            onChange={(event) => setBirthDate(event.target.value)}
-            error={fieldErrors.birth_date || undefined}
-            disabled={isSubmitting}
-          />
-          <TextInput
-            label="Peso (kg)"
-            inputMode="decimal"
-            value={weightKg}
-            onChange={(event) => setWeightKg(event.target.value)}
-            error={fieldErrors.weight_kg || undefined}
-            placeholder="Ex.: 12.50"
-            disabled={isSubmitting}
-          />
-        </div>
-        <TextAreaInput
-          label="Observações de saúde"
-          value={healthNotes}
-          onChange={(event) => setHealthNotes(event.target.value)}
-          error={fieldErrors.health_notes || undefined}
-          placeholder="Alergias, medicações, cuidados especiais..."
-          disabled={isSubmitting}
-        />
-        {formError ? <Alert tone="error">{formError}</Alert> : null}
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
-            Cancelar
-          </Button>
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Salvando...' : pet ? 'Salvar alterações' : 'Cadastrar pet'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+          {speciesCatalog.error ? (
+            <Alert tone="error">
+              Não foi possível carregar as espécies: {speciesCatalog.error}
+            </Alert>
+          ) : null}
+          {breedsCatalog.error ? (
+            <Alert tone="error">Não foi possível carregar as raças: {breedsCatalog.error}</Alert>
+          ) : null}
+          {formError ? <Alert tone="error">{formError}</Alert> : null}
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting ? 'Salvando...' : pet ? 'Salvar alterações' : 'Cadastrar pet'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <QuickCreateModal
+        open={quickCreate === 'species'}
+        title="Nova espécie"
+        label="Nome da espécie"
+        placeholder="Ex.: cachorro"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(name) => speciesCatalog.create(name)}
+        onCreated={(item) => {
+          setSpeciesId(item.id)
+          setBreedId('')
+          setFieldErrors((errors) => ({ ...errors, species_id: '', species: '' }))
+        }}
+      />
+      <QuickCreateModal
+        open={quickCreate === 'breed'}
+        title="Nova raça"
+        label="Nome da raça"
+        placeholder="Ex.: SRD"
+        onClose={() => setQuickCreate(null)}
+        onCreate={(breedName) =>
+          breedsCatalog.create({ name: breedName, species_id: speciesId })
+        }
+        onCreated={(item) => {
+          setBreedId(item.id)
+          setFieldErrors((errors) => ({ ...errors, breed_id: '', breed: '' }))
+        }}
+      />
+    </>
   )
 }
 
@@ -476,7 +558,7 @@ function PetsModal({ tutor, onClose }: { tutor: Tutor; onClose: () => void }) {
                       {pet.species}
                       {pet.breed ? ` · ${pet.breed}` : ''} · Porte {PET_SIZE_LABELS[pet.size]}
                       {pet.birth_date ? ` · Nascimento ${formatDate(pet.birth_date)}` : ''}
-                      {pet.weight_kg ? ` · ${pet.weight_kg} kg` : ''}
+                      {pet.weight_kg ? ` · ${formatDecimal(pet.weight_kg)} kg` : ''}
                     </p>
                     {pet.health_notes ? (
                       <p className="mt-1 text-micro text-ink-tertiary">{pet.health_notes}</p>
